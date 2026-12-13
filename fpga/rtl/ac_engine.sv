@@ -27,7 +27,9 @@ module ac_engine (
     output logic [63:0] rd_data,
     // status
     output logic        idle,        // no frame running, nothing queued, no frames left to step
-    output logic        frame_done   // one clock at the end of every frame
+    output logic        frame_done,  // one clock at the end of every frame
+    output logic [1:0]  mode_o,      // mode of the last frame: 0 IC, 1 OP, 2 HOLD (for lamps)
+    output logic        ovl_o        // an overload since the run started
 );
 
     // ---- formats (design 4.4) -------------------------------------------------------------------
@@ -76,6 +78,8 @@ module ac_engine (
     logic [1:0]  nm_r, n_seq_r, n_phase_r, n_req_r;
     logic [31:0] n_left_r;
     logic        any_ovl;
+    logic        cap_act;                      // the capture reads the frame's values (4.6)
+    logic        rs_f;                         // the frame started a run (OP after IC)
     logic [255:0] pending, overload, pvalid;
 
     logic signed [47:0] istate [0:15];          // integrator states, Q2.46
@@ -88,7 +92,7 @@ module ac_engine (
     logic host_busy;
     assign host_busy = !f_empty_r || wacc_d || q1v || q2v || q_valid;   // conservative, from registers
     logic idle_c;
-    assign idle_c = (st == S_IDLE) && !host_busy && !go && !mx_upd && (period != 0 || steps == 0);
+    assign idle_c = (st == S_IDLE) && !host_busy && !go && !mx_upd && !frame_done && !cap_act && (period != 0 || steps == 0);
     always_ff @(posedge clk) idle <= idle_c && !rst;
 
     // ---- the sequencer: the mode of the next frame, as Engine.NextMode -------------------------
@@ -115,7 +119,7 @@ module ac_engine (
 
     logic        pop;
     logic [79:0] q1;
-    assign pop = (st == S_IDLE) && !f_empty && !go;  // the queue drains between frames
+    assign pop = (st == S_IDLE) && !f_empty && !go && !frame_done && !cap_act;  // between frames, after the capture
     always_ff @(posedge clk) begin
         if (pop) q1 <= fifo_mem[f_rp[8:0]];
         {q_addr, q_data} <= q1;
@@ -203,6 +207,7 @@ module ac_engine (
     (* ram_style = "distributed" *) logic [31:0] vram0 [0:255];
     (* ram_style = "distributed" *) logic [31:0] vram1 [0:255];
     (* ram_style = "distributed" *) logic [31:0] vram2 [0:255];
+    (* ram_style = "distributed" *) logic [31:0] vram3 [0:255];   // the capture's copy
 
     logic        p1_v, p1_first, p1_last;
     logic [7:0]  p1_s0, p1_s1, p1_out;
@@ -551,6 +556,7 @@ module ac_engine (
             vram0[v_waddr] <= v_wdata;
             vram1[v_waddr] <= v_wdata;
             vram2[v_waddr] <= v_wdata;
+            vram3[v_waddr] <= v_wdata;
         end
     end
 
@@ -568,13 +574,13 @@ module ac_engine (
     // ---- host writes, frames, bookkeeping ---------------------------------------------------------
     logic [15:0] qa;
     logic [63:0] qd;
-    logic [9:0]  qc;                 // control writes 0x0100..0x0109, one-hot
+    logic [15:0] qc;                 // control writes 0x0100..0x010F, one-hot
     logic [31:0] q_gain;             // gain writes, one-hot over bank and integrator
     logic        q_val, q_gen;
     always_ff @(posedge clk) begin
         qa <= q_addr;                // out of the block RAM's register into the fabric
         qd <= q_data;
-        qc <= (q2v && q_addr[15:4] == 12'h010) ? 10'(16'd1 << q_addr[3:0]) : 10'd0;
+        qc <= (q2v && q_addr[15:4] == 12'h010) ? (16'd1 << q_addr[3:0]) : 16'd0;
         q_gain <= (q2v && q_addr[15:5] == 11'b0000_0010_000) ? (32'd1 << q_addr[4:0]) : 32'd0;
         q_gen <= q2v && q_addr[15:5] == 11'b0000_0010_010;
         q_val <= q2v && q_addr[15:8] == 8'h00;
@@ -685,6 +691,7 @@ module ac_engine (
                     st <= S_PREP;
                 end
             S_PREP: begin
+                    rs_f <= nm_r == M_OP && last_mode != M_OP && last_mode != M_HOLD;   // a run starts
                     fmode <= nm_r;
                     seq <= n_seq_r;  sphase <= n_phase_r;  sleft <= n_left_r;  requested <= n_req_r;
                     if (nm_r == M_OP && last_mode != M_OP && last_mode != M_HOLD) begin
@@ -728,11 +735,133 @@ module ac_engine (
         end
     end
 
+    // ---- capture (design 4.6) -------------------------------------------------------------------------
+    // After every OP frame, four clocks read the channels' slots from a copy of the value slots; a fifth
+    // decides as CaptureModel does: wait for the trigger, then a sample every cap_decim OP frames. The
+    // host's queue waits meanwhile, so the samples are the frame's results.
+    localparam logic [1:0] C_OFF = 2'd0, C_ARMED = 2'd1, C_RUN = 2'd2, C_DONE = 2'd3;
+    logic        cap_rs;                       // the frame started a run, latched for the decision
+    logic [31:0] cap_rf;                       // run frames after the frame
+    logic [31:0] cap_slots, cap_decim, cap_timeout, cap_trig, cap_phase, cap_waited;
+    logic [12:0] cap_len, cap_count;
+    logic [1:0]  cap_mode, cap_state;
+    logic        cap_to;                       // the timeout started it (mode 3)
+    logic [2:0]  cap_c;
+    logic signed [31:0] cv [0:3];
+    logic signed [31:0] prev_a;
+    logic        prev_ok;
+    logic        cap_we;
+    logic [11:0] cap_wa;
+    logic [31:0] cap_wd [0:3];
+    (* ram_style = "block" *) logic [31:0] cap_mem0 [0:4095];
+    (* ram_style = "block" *) logic [31:0] cap_mem1 [0:4095];
+    (* ram_style = "block" *) logic [31:0] cap_mem2 [0:4095];
+    (* ram_style = "block" *) logic [31:0] cap_mem3 [0:4095];
+
+    always_ff @(posedge clk) begin
+        if (cap_we) begin
+            cap_mem0[cap_wa] <= cap_wd[0];
+            cap_mem1[cap_wa] <= cap_wd[1];
+            cap_mem2[cap_wa] <= cap_wd[2];
+            cap_mem3[cap_wa] <= cap_wd[3];
+        end
+    end
+
+    // the decision's operands, worked out while the channels are read (200 MHz: no wide compare in the
+    // clock that decides)
+    logic [7:0]  cap_ra;                       // the slot read next
+    logic        f_edge, f_to, f_ph0, f_phw, f_dec1, f_last, f_len1;
+    logic [31:0] ph_inc, wt_inc;
+    logic [12:0] n_inc;
+    always_ff @(posedge clk) begin
+        logic trig;
+        cap_we <= 1'b0;
+        if (frame_done && last_mode == M_OP) begin
+            cap_act <= 1'b1;
+            cap_c <= '0;
+            cap_rs <= rs_f;
+            cap_rf <= run_frames;
+            cap_ra <= cap_slots[7:0];
+        end
+        if (cap_act) begin
+            if (cap_c < 3'd4) begin
+                cv[cap_c[1:0]] <= vram3[cap_ra];
+                cap_ra <= cap_slots[(cap_c[1:0] + 2'd1) * 8 +: 8];
+                cap_c <= cap_c + 1;
+            end
+            if (cap_c == 3'd1) begin             // cv[0] is in
+                f_edge <= prev_ok && prev_a < 0 && cv[0] >= 0;
+                f_to   <= cap_timeout != 0 && cap_waited >= cap_timeout;
+                f_ph0  <= cap_phase == 0;
+                f_phw  <= cap_phase + 1 == cap_decim;
+                f_dec1 <= cap_decim == 1;
+                f_last <= cap_count + 1 == cap_len;
+                f_len1 <= cap_len == 1;
+                ph_inc <= cap_phase + 1;
+                wt_inc <= cap_waited + 1;
+                n_inc  <= cap_count + 1;
+            end
+            if (cap_c == 3'd4) begin
+                // as CaptureModel.AfterFrame: a trigger starts the run with its first sample at once
+                case (cap_mode)
+                    2'd1:    trig = cap_rs;
+                    2'd2:    trig = 1'b1;
+                    2'd3:    trig = f_edge || f_to;
+                    default: trig = 1'b0;
+                endcase
+                if (cap_state == C_ARMED && trig) begin
+                    cap_trig <= cap_rf;
+                    cap_to <= cap_mode == 2'd3 && !f_edge;
+                    cap_we <= 1'b1;
+                    cap_wa <= '0;
+                    cap_count <= 13'd1;
+                    cap_state <= f_len1 ? C_DONE : C_RUN;
+                    cap_phase <= f_dec1 ? '0 : 32'd1;
+                end else if (cap_state == C_ARMED) begin
+                    cap_waited <= wt_inc;
+                end else if (cap_state == C_RUN) begin
+                    if (f_ph0) begin
+                        cap_we <= 1'b1;
+                        cap_wa <= cap_count[11:0];
+                        cap_count <= n_inc;
+                        if (f_last) cap_state <= C_DONE;
+                    end
+                    cap_phase <= f_phw ? '0 : ph_inc;
+                end
+                for (int c = 0; c < 4; c++) cap_wd[c] <= cv[c];
+                prev_a <= cv[0];
+                prev_ok <= 1'b1;
+                cap_act <= 1'b0;
+            end
+        end
+        // settings and arming, through the host queue (never while the capture decides)
+        if (qc[10]) cap_slots <= qd[31:0];
+        if (qc[11]) cap_decim <= qd[31:0];
+        if (qc[12]) cap_len <= qd[12:0];
+        if (qc[14]) cap_timeout <= qd[31:0];
+        if (qc[13]) begin
+            cap_mode <= qd[1:0];
+            cap_state <= (qd[1:0] == 2'd0) ? C_OFF : C_ARMED;
+            cap_count <= '0;
+            cap_waited <= '0;
+            cap_to <= 1'b0;
+        end
+        if (rst) begin
+            cap_act <= 1'b0;  cap_state <= C_OFF;  cap_mode <= 2'd0;  cap_count <= '0;  prev_ok <= 1'b0;
+            cap_slots <= '0;  cap_decim <= 32'd1;  cap_len <= 13'd1;  cap_timeout <= '0;  cap_trig <= '0;
+            cap_waited <= '0;  cap_phase <= '0;  cap_to <= 1'b0;
+        end
+    end
+
+    assign mode_o = last_mode;
+    assign ovl_o  = any_ovl;
+
     // ---- host reads ----------------------------------------------------------------------------------
     logic        r1_v;
     logic [15:0] r1_a;
     logic [31:0] r1_val, r1_peak, r1_ovl;
     logic        r1_pv;
+    logic [31:0] r1_cap [0:3];
     logic signed [47:0] r1_ist;
     logic [47:0] r1_ph;
     always_ff @(posedge clk) begin
@@ -741,6 +870,10 @@ module ac_engine (
         r1_val <= vram2[rd_addr[7:0]];
         r1_peak <= peak_host[rd_addr[7:0]];
         r1_pv <= pvalid[rd_addr[7:0]];
+        r1_cap[0] <= cap_mem0[rd_addr[11:0]];
+        r1_cap[1] <= cap_mem1[rd_addr[11:0]];
+        r1_cap[2] <= cap_mem2[rd_addr[11:0]];
+        r1_cap[3] <= cap_mem3[rd_addr[11:0]];
         r1_ovl <= overload[rd_addr[2:0] * 32 +: 32];
         r1_ist <= istate[rd_addr[3:0]];
         r1_ph <= phase[rd_addr[1:0]];
@@ -755,6 +888,9 @@ module ac_engine (
             16'h0303: rd_data <= 64'(last_clocks);
             16'h0304: rd_data <= 64'(max_clocks);
             16'h0305: rd_data <= 64'(late);
+            16'h0306: rd_data <= 64'({cap_to, cap_state, 3'b000, cap_count});
+            16'h0307: rd_data <= 64'(cap_trig);
+            16'b10??_????_????_????: rd_data <= 64'(signed'(r1_cap[r1_a[13:12]]));
             16'h031?: rd_data <= 64'(r1_ist);
             16'h032?: rd_data <= 64'(r1_ph);
             default:  rd_data <= '0;

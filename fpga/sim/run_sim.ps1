@@ -2,8 +2,9 @@
 #   powershell -File fpga\sim\run_sim.ps1 [-Vectors] [-Scale 0.1]
 # -Vectors regenerates the vector files first; -Scale shortens every phase (0.1 = a tenth of the frames).
 # -Netlist simulates the routed netlist of fpga/syn/engine_ooc.tcl instead of the RTL.
+# -Axi runs the same checks through the AXI4-Lite wrapper fanacom_top (slower: use a small -Scale).
 # -Vivado is the Vivado 2023.2 installation; without it XILINX_VIVADO, then vivado on the PATH.
-param([switch]$Vectors, [double]$Scale = 1, [switch]$Netlist, [string]$Vivado)
+param([switch]$Vectors, [double]$Scale = 1, [switch]$Netlist, [switch]$Axi, [string]$Vivado)
 $ErrorActionPreference = 'Stop'
 $sim = $PSScriptRoot
 $root = Resolve-Path "$sim\..\.."
@@ -34,7 +35,10 @@ try {
         if ($LASTEXITCODE) { throw 'xvlog failed' }
         & "$bin\xelab.bat" tb_engine glbl -L unisims_ver -L secureip -s tb_engine -O3 -nolog -debug off
     } else {
-        & "$bin\xvlog.bat" -sv -i "$root\fpga\rtl" "$root\fpga\rtl\ac_engine.sv" "$sim\tb_engine.sv" -nolog
+        $src = @("$root\fpga\rtl\ac_engine.sv", "$sim\tb_engine.sv")
+        $def = @()
+        if ($Axi) { $src += "$root\fpga\rtl\fanacom_top.v"; $def = @('-d', 'AXI') }
+        & "$bin\xvlog.bat" -sv -i "$root\fpga\rtl" @def @src -nolog
         if ($LASTEXITCODE) { throw 'xvlog failed' }
         & "$bin\xelab.bat" tb_engine -s tb_engine -O3 -nolog -debug off
     }

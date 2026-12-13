@@ -101,7 +101,7 @@ public sealed class Snapshot
 /// The offline machine (design 6.6): the bit-exact engine on a thread of its own, paced to real time
 /// (1 MHz, or 500 kHz for a patch on the 2 µs frame), with the scope's capture. The IDE sends it changes; it never waits for the display.
 /// </summary>
-public sealed class Simulator : IDisposable
+public sealed class Simulator : IMachine
 {
     private const int SweepPoints = 2000;
     private const int PersistentSweeps = 6;
@@ -144,6 +144,8 @@ public sealed class Simulator : IDisposable
         thread = new Thread(Loop) { IsBackground = true, Name = "SIM", Priority = ThreadPriority.AboveNormal };
         thread.Start();
     }
+
+    public string Name => "SIM";
 
     public Snapshot? Latest => latest;
 

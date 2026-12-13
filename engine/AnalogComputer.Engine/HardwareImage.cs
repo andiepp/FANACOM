@@ -23,7 +23,12 @@ public static class HardwareImage
     public const int Bank = 0x0106;           // switch to this table bank at the next frame
     public const int ClearStates = 0x0107;    // bits 0..15 integrators, 16..19 generators: state 0
     public const int PairCount = 0x0108;      // + bank
-    public const int Gain = 0x0200;           // + bank*16 + integrator: k0·h·2^50 (44 bits)
+    public const int CaptureSlots = 0x010A;   // the capture's four channels: slot of A in [7:0], B [15:8], C [23:16], D [31:24]
+    public const int CaptureDecimation = 0x010B;   // OP frames per sample (1 or more)
+    public const int CaptureLength = 0x010C;  // samples per channel, 1 .. CaptureSamples
+    public const int CaptureArm = 0x010D;     // 0 stop, 1 at the next run start, 2 at the next OP frame, 3 when A rises through 0
+    public const int CaptureTimeout = 0x010E; // mode 3: start anyway after this many OP frames (0: wait)
+    public const int Gain = 0x0200;          // + bank*16 + integrator: k0·h·2^50 (44 bits)
     public const int Generator = 0x0240;      // + bank*16 + generator*4 + {0 phase step, 1 amplitude, 2 waveform}
     public const int Word0 = 0x1000;          // + bank*0x200 + pair
     public const int Word1 = 0x1400;
@@ -40,6 +45,11 @@ public static class HardwareImage
     public const int ReadLastClocks = 0x0303;
     public const int ReadMaxClocks = 0x0304;
     public const int ReadLate = 0x0305;
+    public const int ReadCaptureStatus = 0x0306;   // [12:0] samples taken, [17:16] 0 off, 1 armed, 2 running, 3 done, [18] the timeout started it
+    public const int ReadCaptureTrigger = 0x0307;  // run frames (OP frames of the run) at the first sample
+    public const int ReadCapture = 0x8000;    // + channel*0x1000 + sample, Q2.30
+
+    public const int CaptureSamples = 4096;
     public const int ReadState = 0x0310;      // + integrator
     public const int ReadPhase = 0x0320;      // + generator
 

@@ -69,7 +69,39 @@ sealed class Script(string name, Table t, StreamWriter w, double scale)
 {
     private readonly Engine e = new(t);
     private readonly int[] units = H.Units(t);
+    private readonly CaptureModel cap = new();
     private long frames;
+
+    /// <summary>Arms the capture on slots 0..3 (wrapping on small tables) with the given settings.</summary>
+    private void Capture(int mode, long decimation, int length, long timeout = 0)
+    {
+        // A on an input (the script makes it rise through zero), else a generator or integrator
+        int a = Array.FindIndex(t.Entries, x => x.Kind == OpKind.Generator);
+        if (a < 0)
+            a = Array.FindIndex(t.Entries, x => x.Kind == OpKind.Integrator);
+        cap.Slots[0] = t.Inputs.Length > 0 ? t.SlotOf(t.Inputs[0]) : a >= 0 ? t.Entries[a].OutSlot : 0;
+        for (int c = 1; c < 4; c++)
+            cap.Slots[c] = (c * 3 + 1) % t.SlotNames.Length;
+        cap.Decimation = decimation;
+        cap.Length = length;
+        cap.Timeout = timeout;
+        cap.Arm(mode);
+        Write(H.CaptureSlots, cap.SlotWord);
+        Write(H.CaptureDecimation, decimation);
+        Write(H.CaptureLength, length);
+        Write(H.CaptureTimeout, timeout);
+        Write(H.CaptureArm, mode);
+    }
+
+    /// <summary>The capture's state and every sample taken so far.</summary>
+    private void CheckCapture()
+    {
+        w.Write($"C {cap.State} {cap.Count} {cap.TriggerRunFrames} {(cap.TimedOut ? 1 : 0)}");
+        for (int c = 0; c < 4; c++)
+            for (int i = 0; i < cap.Count; i++)
+                w.Write($" {cap.Data[c][i]:X8}");
+        w.WriteLine();
+    }
 
     private void Write(IEnumerable<HardwareWrite> writes)
     {
@@ -101,6 +133,7 @@ sealed class Script(string name, Table t, StreamWriter w, double scale)
         Write(H.Bank, 0);
         SetInputs(0.37);
 
+        Capture(CaptureModel.AtRunStart, 7, 20);                 // done well inside the OP phase
         e.SetMode(Mode.IC);
         Write(H.Mode, 0);
         Frames(N(10));
@@ -114,27 +147,37 @@ sealed class Script(string name, Table t, StreamWriter w, double scale)
         e.SetCoefficients(c);
         Write(H.Coefficients(t, c, 0));
         Frames(N(200));
+        CheckCapture();
 
         e.SetMode(Mode.HOLD);
         Write(H.Mode, 2);
         SetInputs(-0.52);
         Frames(N(20));
 
+        Capture(CaptureModel.OnRisingA, 2, 6, timeout: N(100));  // the rising edge, else the timeout
         e.SetMode(Mode.OP);
         Write(H.Mode, 1);
-        Frames(N(100));
+        Frames(N(50));
+        SetInputs(0.37);                                         // the first input rises through zero
+        Frames(N(50));
+        CheckCapture();
 
+        Capture(CaptureModel.AtRunStart, 2, 20);                 // goes on over the IC frames of REP
         e.StartRepetitive(5, N(150));
         Write(H.IcFrames, 5);
         Write(H.OpFrames, N(150));
         Write(H.Start, 1);
         Frames(N(400));
+        CheckCapture();
+        Capture(CaptureModel.AtNextFrame, 1, 200);
 
         e.StartSingle(3, N(100));
         Write(H.IcFrames, 3);
         Write(H.OpFrames, N(100));
         Write(H.Start, 2);
         Frames(N(120));
+        CheckCapture();
+        Capture(CaptureModel.OnRisingA, 1, 3000, timeout: N(150));  // a long record, started by the timeout
 
         // a new table (here the same one, with the original coefficients) through the other bank
         e.Load(t);
@@ -144,6 +187,7 @@ sealed class Script(string name, Table t, StreamWriter w, double scale)
         Write(H.Mode, 1);
         Frames(N(300));
         Check();
+        CheckCapture();
         w.WriteLine("END");
     }
 
@@ -152,6 +196,7 @@ sealed class Script(string name, Table t, StreamWriter w, double scale)
         for (int k = 0; k < count; k++)
         {
             e.Step();
+            cap.AfterFrame(e);
             frames++;
             w.Write($"F {(int)e.Mode} {frames} {e.RunFrames} {(e.AnyOverload ? 1 : 0)}");
             for (int s = 0; s < t.SlotNames.Length; s++)

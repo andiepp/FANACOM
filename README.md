@@ -19,7 +19,7 @@ Work in progress. Phases 1 to 3 are done:
 | 1 | Bit-exact C# model of the engine, measurements of number formats and integration method | done |
 | 2 | Windows IDE: patch panel, rack view, potentiometers, IC/OP/HOLD/REP, scope, files, examples, offline simulator | done |
 | 3 | RTL engine with its unit testbench: bit-exact with the model, 200 MHz on the Zynq-7020 | done |
-| 4 | Board: block design, ARM program, protocol; the IDE connects | next |
+| 4 | Board: block design, ARM program, protocol; the IDE connects; examples bit-exact live on the board | done |
 | 5–7 | DAC and analog inputs, streaming, manual and release | planned |
 
 ## Contents
@@ -32,7 +32,8 @@ Work in progress. Phases 1 to 3 are done:
 | `fpga/rtl` | The engine in SystemVerilog |
 | `fpga/sim` | Testbench and script: replays the model's vectors in the Vivado simulator |
 | `fpga/syn` | Out-of-context build of the engine for timing and resources |
-| `tools` | Measurement program (phase 1) and the vector generator for the testbench |
+| `fpga/board` | The Arty Z7-20 design (block design, constraints) and the ARM program with its build and JTAG scripts |
+| `tools` | Test vectors for the RTL, measurements, and `BoardCheck`, which compares the board with the model |
 
 ## Building
 
@@ -42,6 +43,12 @@ Work in progress. Phases 1 to 3 are done:
   and runs the bit-exact testbench (`-Vivado <installation folder>`, or set
   `XILINX_VIVADO`); `vivado -mode batch -source fpga/syn/engine_ooc.tcl`
   places and routes the engine alone and reports timing.
+- Board (Arty Z7-20): `vivado -mode batch -source fpga/board/build_hw.tcl`
+  builds the bitstream, `xsct fpga/board/sw/build_sw.tcl` the ARM program
+  (Vitis 2023.2), and `xsct fpga/board/sw/run.tcl` loads both over JTAG
+  (jumper JP4 on JTAG). Then `dotnet run --project tools/BoardCheck -- <port> live`
+  runs the examples on the board against the model, and the IDE's Machine menu
+  connects to it.
 
 ## Author
 

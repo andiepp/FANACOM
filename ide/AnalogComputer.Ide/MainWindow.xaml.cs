@@ -1,4 +1,4 @@
-using System.ComponentModel;
+﻿using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -17,6 +17,18 @@ namespace AnalogComputer.Ide;
 public partial class MainWindow : Window
 {
     private readonly Simulator sim = new();
+    private Board? board;                // connected: the display shows the board, both machines get every change
+
+    /// <summary>The machine the display shows: the board when connected, else the SIM.</summary>
+    private IMachine Machine => board ?? (IMachine)sim;
+
+    /// <summary>A change for the machines: the SIM always (so it is ready when the board goes), the board when connected.</summary>
+    private void Each(Action<IMachine> action)
+    {
+        action(sim);
+        if (board is not null)
+            action(board);
+    }
     private readonly DispatcherTimer timer = new(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(33) };
     private readonly Stack<string> undo = new();
     private readonly Stack<string> redo = new();
@@ -101,13 +113,13 @@ public partial class MainWindow : Window
         TimeScaleBox.SelectedIndex = Math.Max(0, Array.IndexOf(TimeScales, doc.Run.TimeScale));
         ShowScopeSettings();
         loading = false;
-        sim.Apply(doc);
+        Each(m => m.Apply(doc));
         if (start && doc.Run.Mode == RunMode.Repetitive)
-            sim.Repetitive(doc.Run);
+            Each(m => m.Repetitive(doc.Run));
         else if (start && doc.Run.Mode == RunMode.Single)
-            sim.Single(doc.Run);
+            Each(m => m.Single(doc.Run));
         else
-            sim.IC();
+            Each(m => m.IC());
         UpdateTitle();
         UpdatePalette();
         UpdateEquations();
@@ -209,7 +221,7 @@ public partial class MainWindow : Window
     private void OnChanged()
     {
         dirty = true;
-        sim.Apply(doc);
+        Each(m => m.Apply(doc));
         UpdateTitle();
         UpdatePalette();
         UpdateEquations();
@@ -259,7 +271,7 @@ public partial class MainWindow : Window
     /// <summary>The scaling help from the newest run's peaks; rebuilt only when the advice changes.</summary>
     private void UpdateScaling()
     {
-        var s = sim.Latest;
+        var s = Machine.Latest;
         if (s is null)
         {
             ScalingHeader.Text = "Run the patch (REP or Single) to measure the peaks.";
@@ -401,6 +413,7 @@ public partial class MainWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         timer.Stop();
+        board?.Dispose();
         sim.Dispose();
         base.OnClosed(e);
     }
@@ -477,11 +490,18 @@ public partial class MainWindow : Window
 
     private void Refresh()
     {
-        var s = sim.Latest;
+        if (board is { Lost: true } lost)
+        {
+            // the board stopped answering: back to SIM, which has every change
+            board = null;
+            lost.Dispose();
+            boardFault = $"{lost.Name}: {lost.Fault} – back to SIM";
+        }
+        var s = Machine.Latest;
         Panel.Snapshot = s;
         Rack.Snapshot = s;
         Scope.Snapshot = s;
-        var table = sim.Table;
+        var table = Machine.Table;
         if (table != frameTable)
         {
             // the engine's frame for this patch (design D8): 1 µs when its clocks fit, else 2 µs
@@ -491,7 +511,7 @@ public partial class MainWindow : Window
                 $"{table.Terms.Length} input terms; the FPGA engine needs about {HardwareImage.FrameClocks(table)} of its clocks a frame, " +
                 $"{HardwareImage.PeriodClocks(table)} fit the {table.Formats.FrameSeconds * 1e6:0} µs frame";
         }
-        ErrorText.Text = sim.Error ?? (sim.Fault is { } f ? $"SIM: {f}" : "");
+        ErrorText.Text = Machine.Error ?? (Machine.Fault is { } f ? $"{Machine.Name}: {f}" : boardFault ?? "");
         // the voltmeter: what the mouse points at, else the selected or addressed element
         string? probe = hoverName ?? addressName;
         if (probe is not null && doc.Find(probe) is null)
@@ -509,10 +529,14 @@ public partial class MainWindow : Window
             _ => s.Mode.ToString(),
         };
         ModeText.Text = mode;
-        MachineText.Text = s.Speed >= 0.98
+        MachineText.Text = board is not null
+            ? $"{board.Name} · {RateText(table)} · real time"
+            : s.Speed >= 0.98
             ? $"SIM · {RateText(table)} · real time"
             : string.Create(CultureInfo.InvariantCulture, $"SIM · {s.Speed:0.00}× real time");
-        MachineText.ToolTip = s.Speed >= 0.98 ? null : "the PC is too slow for real time";
+        MachineText.ToolTip = board is not null
+            ? $"The FPGA engine on the board, firmware {board.Info?.FirmwareText}, engine clock {board.Info?.ClockHz / 1e6:0} MHz"
+            : s.Speed >= 0.98 ? null : "the PC is too slow for real time";
         TimeText.Text = string.Create(CultureInfo.InvariantCulture, $"t = {s.RunTime:0.000} s");
         IcButton.IsChecked = s.RunMode == RunMode.Manual && s.Mode == Mode.IC;
         OpButton.IsChecked = s.RunMode == RunMode.Manual && s.Mode == Mode.OP;
@@ -526,6 +550,87 @@ public partial class MainWindow : Window
         }
     }
 
+    // ---- machine: SIM or the board ------------------------------------------------------------
+
+    private string? boardFault;
+    private bool connecting;
+
+    private void MachineMenu_Opened(object sender, RoutedEventArgs e)
+    {
+        if (e.OriginalSource != MachineMenu)
+            return;
+        MachineMenu.Items.Clear();
+        var simItem = new MenuItem { Header = "_SIM – the model on this PC", IsCheckable = true, IsChecked = board is null };
+        simItem.Click += (_, _) => Disconnect();
+        MachineMenu.Items.Add(simItem);
+        MachineMenu.Items.Add(new Separator());
+        var ports = System.IO.Ports.SerialPort.GetPortNames()
+            .Distinct()
+            .OrderBy(p => int.TryParse(new string([.. p.Where(char.IsDigit)]), out int n) ? n : int.MaxValue)
+            .ToArray();
+        if (ports.Length == 0)
+            MachineMenu.Items.Add(new MenuItem { Header = "no serial port", IsEnabled = false });
+        foreach (var port in ports)
+        {
+            var item = new MenuItem { Header = $"_Board on {port}", IsCheckable = true, IsChecked = board?.Port == port, IsEnabled = !connecting };
+            item.Click += (_, _) => Connect(port);
+            MachineMenu.Items.Add(item);
+        }
+    }
+
+    private async void Connect(string port)
+    {
+        if (connecting || board?.Port == port)
+            return;
+        Disconnect();
+        connecting = true;
+        boardFault = $"connecting to the board on {port} …";
+        try
+        {
+            var b = await Task.Run(() => Board.Open(port));
+            boardFault = null;
+            board = b;
+            // the board takes the panel and the SIM's run mode
+            b.Apply(doc);
+            var s = sim.Latest;
+            switch (s?.RunMode)
+            {
+                case RunMode.Repetitive:
+                    b.Repetitive(doc.Run);
+                    break;
+                case RunMode.Single:
+                    b.Single(doc.Run);
+                    break;
+                default:
+                    b.IC();
+                    if (s?.Mode == Mode.OP)
+                        b.OP();
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            boardFault = null;
+            MessageBox.Show(this,
+                $"The board on {port} does not answer: {ex.Message}\n\nIs the FANACOM program running on it? " +
+                "Load it over JTAG (fpga/board/sw/run.tcl in the repository) and try again.",
+                "FANACOM", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            connecting = false;
+        }
+    }
+
+    private void Disconnect()
+    {
+        if (board is null)
+            return;
+        var b = board;
+        board = null;
+        boardFault = null;
+        b.Dispose();
+    }
     // ---- run control --------------------------------------------------------------------------
 
     private void ReadRunBoxes()
@@ -538,22 +643,22 @@ public partial class MainWindow : Window
         OpBox.Text = doc.Run.OpSeconds.ToString("0.#####", CultureInfo.InvariantCulture);
     }
 
-    private void Ic_Click(object sender, RoutedEventArgs e) { doc.Run.Mode = RunMode.Manual; sim.IC(); }
-    private void Op_Click(object sender, RoutedEventArgs e) { doc.Run.Mode = RunMode.Manual; sim.OP(); }
-    private void Hold_Click(object sender, RoutedEventArgs e) { doc.Run.Mode = RunMode.Manual; sim.Hold(); }
+    private void Ic_Click(object sender, RoutedEventArgs e) { doc.Run.Mode = RunMode.Manual; Each(m => m.IC()); }
+    private void Op_Click(object sender, RoutedEventArgs e) { doc.Run.Mode = RunMode.Manual; Each(m => m.OP()); }
+    private void Hold_Click(object sender, RoutedEventArgs e) { doc.Run.Mode = RunMode.Manual; Each(m => m.Hold()); }
 
     private void Rep_Click(object sender, RoutedEventArgs e)
     {
         ReadRunBoxes();
         doc.Run.Mode = RunMode.Repetitive;
-        sim.Repetitive(doc.Run);
+        Each(m => m.Repetitive(doc.Run));
     }
 
     private void Single_Click(object sender, RoutedEventArgs e)
     {
         ReadRunBoxes();
         doc.Run.Mode = RunMode.Single;
-        sim.Single(doc.Run);
+        Each(m => m.Single(doc.Run));
     }
 
     private void RunBox_LostFocus(object sender, RoutedEventArgs e)
@@ -564,10 +669,10 @@ public partial class MainWindow : Window
             return;
         dirty = true;
         UpdateTitle();
-        sim.Apply(doc);     // the time base may be the OP time
+        Each(m => m.Apply(doc));     // the time base may be the OP time
         // a running sequence takes the new times at once
-        if (sim.Latest?.RunMode == RunMode.Repetitive)
-            sim.Repetitive(doc.Run);
+        if (Machine.Latest?.RunMode == RunMode.Repetitive)
+            Each(m => m.Repetitive(doc.Run));
     }
 
     private void RunBox_KeyDown(object sender, KeyEventArgs e)
@@ -580,7 +685,7 @@ public partial class MainWindow : Window
     {
         doc.Run.HaltOnOverload = HaltBox.IsChecked == true;
         dirty = true;
-        sim.Apply(doc);
+        Each(m => m.Apply(doc));
     }
 
     private void ScopeBox_Changed(object? sender, EventArgs e)
@@ -596,7 +701,7 @@ public partial class MainWindow : Window
         Scope.InvalidateVisual();
         dirty = true;
         UpdateTitle();
-        sim.Apply(doc);
+        Each(m => m.Apply(doc));
     }
 
     private void TitleBox_TextChanged(object sender, TextChangedEventArgs e)
@@ -809,7 +914,7 @@ public partial class MainWindow : Window
     {
         var v = typeof(MainWindow).Assembly.GetName().Version;
         MessageBox.Show(this,
-            $"FANACOM, the FPGA analog computer: IDE {v?.ToString(3)} (offline, SIM)\n\n" +
+            $"FANACOM, the FPGA analog computer: IDE {v?.ToString(3)} (SIM, or the board over its serial port)\n\n" +
             "A digital analog computer for the Digilent Arty Z7-20, patched live. " +
             "SIM is the bit-exact model of the FPGA engine: 1 µs frames (2 µs for a patch that needs more of the engine's clocks), fixed point, semi-implicit integration.\n\n" +
             "Dr. Andreas Eppinger",

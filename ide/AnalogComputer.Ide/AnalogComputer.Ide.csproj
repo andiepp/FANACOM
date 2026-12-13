@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
     <ProjectReference Include="..\AnalogComputer.Panel\AnalogComputer.Panel.csproj" />
@@ -11,10 +11,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <AssemblyName>FANACOM</AssemblyName>
-    <Version>0.5.0</Version>
+    <Version>0.6.0</Version>
     <Product>FANACOM</Product>
     <Authors>Dr. Andreas Eppinger</Authors>
-    <Description>FANACOM, the FPGA analog computer: patch panel with classic symbols, live SIM of the FPGA engine, scope.</Description>
+    <Description>FANACOM, the FPGA analog computer: patch panel with classic symbols, live SIM of the FPGA engine or the board, scope.</Description>
     <!-- drawn by IconMaker.cs; redraw with the program's icon option (see App.xaml.cs) -->
     <ApplicationIcon>app.ico</ApplicationIcon>
   </PropertyGroup>

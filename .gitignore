@@ -15,3 +15,5 @@ fpga/sim/vectors/
 *.str
 *.pb
 *.wdb
+fpga/board/build/
+NA/

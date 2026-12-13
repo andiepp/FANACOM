@@ -1,6 +1,7 @@
 // Unit testbench of the engine (design 7): replays the vector files of tools/RtlVectors and compares
 // every frame with the C# model, bit for bit: values, mode, run frames, overload lamps, peaks,
 // integrator states and generator phases. The file list is vectors/vectors.lst (run directory).
+// With +define+AXI the same checks go through the AXI4-Lite wrapper fanacom_top (design 4.9).
 `timescale 1ns / 1ps
 
 module tb_engine;
@@ -15,11 +16,85 @@ module tb_engine;
     logic [63:0] rd_data;
     logic        idle, frame_done;
 
-    ac_engine dut (.*);
-
-    int errors, total_errors, frames_checked, max_clocks, sum_clocks;
+    int errors, total_errors, frames_checked, max_clocks, sum_clocks, captures;
+    logic [1:0]  mode_o;
+    logic        ovl_o;
     int slots;
-    logic [63:0] buffer [0:255];
+    logic [63:0] buffer [0:4095];
+
+`ifdef AXI
+    logic [19:0] awaddr = '0, araddr = '0;
+    logic [31:0] wdata = '0, rdata;
+    logic        awvalid = 1'b0, wvalid = 1'b0, arvalid = 1'b0, awready, wready, bvalid, arready, rvalid;
+    logic [3:0]  led;
+    logic [1:0]  bresp, rresp;
+
+    fanacom_top dut (
+        .s_axi_aclk(clk), .s_axi_aresetn(!rst),
+        .s_axi_awaddr(awaddr), .s_axi_awprot(3'd0), .s_axi_awvalid(awvalid), .s_axi_awready(awready),
+        .s_axi_wdata(wdata), .s_axi_wstrb(4'hF), .s_axi_wvalid(wvalid), .s_axi_wready(wready),
+        .s_axi_bresp(bresp), .s_axi_bvalid(bvalid), .s_axi_bready(1'b1),
+        .s_axi_araddr(araddr), .s_axi_arprot(3'd0), .s_axi_arvalid(arvalid), .s_axi_arready(arready),
+        .s_axi_rdata(rdata), .s_axi_rresp(rresp), .s_axi_rvalid(rvalid), .s_axi_rready(1'b1),
+        .led(led));
+
+    // AXI4-Lite transfers as the PS makes them; every task starts and ends 1 ns after a clock edge
+    task automatic axi_write(input logic [19:0] a, input logic [31:0] d);
+        bit aw_done = 0, b_done = 0, hs_aw, hs_b;
+        int guard = 0;
+        awaddr = a;  wdata = d;  awvalid = 1'b1;  wvalid = 1'b1;
+        while (!(aw_done && b_done)) begin
+            if (++guard == 2000) begin $display("AXI write %h hangs: aw_done %0d b_done %0d", a, aw_done, b_done); $finish; end
+            hs_aw = awvalid && awready && wready;
+            hs_b  = bvalid;
+            @(posedge clk); #1;
+            if (hs_aw) begin awvalid = 1'b0;  wvalid = 1'b0;  aw_done = 1; end
+            if (hs_b) b_done = 1;
+        end
+    endtask
+
+    task automatic axi_read(input logic [19:0] a, output logic [31:0] d);
+        bit ar_done = 0, r_done = 0, hs_ar, hs_r;
+        int guard = 0;
+        araddr = a;  arvalid = 1'b1;
+        while (!(ar_done && r_done)) begin
+            if (++guard == 2000) begin $display("AXI read %h hangs: ar_done %0d r_done %0d", a, ar_done, r_done); $finish; end
+            hs_ar = arvalid && arready;
+            hs_r  = rvalid;
+            if (hs_r) d = rdata;
+            @(posedge clk); #1;
+            if (hs_ar) begin arvalid = 1'b0;  ar_done = 1; end
+            if (hs_r) r_done = 1;
+        end
+    endtask
+
+    task automatic push(input logic [15:0] a, input logic [63:0] d);
+        axi_write({1'b0, a, 3'b000}, d[31:0]);
+        axi_write({1'b0, a, 3'b100}, d[63:32]);
+    endtask
+
+    task automatic read_one(input logic [15:0] a, output logic [63:0] d);
+        axi_read({1'b0, a, 3'b000}, d[31:0]);
+        axi_read({1'b0, a, 3'b100}, d[63:32]);
+    endtask
+
+    task automatic read_block(input logic [15:0] base, input int n);   // low words only
+        for (int k = 0; k < n; k++) begin
+            buffer[k][63:32] = '0;
+            axi_read({1'b0, base + 16'(k), 3'b000}, buffer[k][31:0]);
+        end
+    endtask
+
+    task automatic wait_idle();
+        logic [63:0] s;
+        int guard = 0;
+        do begin
+            read_one(16'h0300, s);
+            if (++guard == 2000) begin $display("wait_idle hangs: status %h", s); $finish; end
+        end while (!s[4]);
+    endtask
+`else
+    ac_engine dut (.*);
 
     task automatic push(input logic [15:0] a, input logic [63:0] d);
         wr_addr = a;  wr_data = d;  wr_valid = 1'b1;
@@ -55,6 +130,7 @@ module tb_engine;
     task automatic wait_idle();
         do begin @(posedge clk); #1; end while (!idle);
     endtask
+`endif
 
     task automatic fail(input string what);
         errors++;
@@ -84,7 +160,7 @@ module tb_engine;
             rst = 1'b1;
             repeat (4) @(posedge clk);
             #1 rst = 1'b0;
-            errors = 0;  frames_checked = 0;  max_clocks = 0;  sum_clocks = 0;  title = file;
+            errors = 0;  frames_checked = 0;  max_clocks = 0;  sum_clocks = 0;  captures = 0;  title = file;
 
             while ($fscanf(fd, "%s", cmd) == 1) begin
                 if (cmd == "#") begin
@@ -136,14 +212,32 @@ module tb_engine;
                     read_one(cmd == "S" ? 16'h0310 + 16'(unit) : 16'h0320 + 16'(unit), d);
                     if (d !== expect64)
                         fail($sformatf("after frame %0d: %s%0d state %h, model %h", frames, cmd == "S" ? "I" : "G", unit, d, expect64));
+                end else if (cmd == "C") begin
+                    int cstate, ccount, ctrig, cto;
+                    code = $fscanf(fd, "%d %d %d %d", cstate, ccount, ctrig, cto);
+                    read_one(16'h0306, d);
+                    if (d[17:16] != 2'(cstate) || d[12:0] != 13'(ccount) || (ccount > 0 && d[18] != cto[0]))
+                        fail($sformatf("after frame %0d: capture state %0d count %0d timeout %0d, model %0d %0d %0d", frames, d[17:16], d[12:0], d[18], cstate, ccount, cto));
+                    read_one(16'h0307, d);
+                    if (ccount > 0 && d[31:0] != 32'(ctrig))
+                        fail($sformatf("after frame %0d: capture trigger at run frame %0d, model %0d", frames, d[31:0], ctrig));
+                    for (int c = 0; c < 4; c++) begin
+                        if (ccount > 0) read_block(16'h8000 + 16'(c * 16'h1000), ccount);
+                        for (int i = 0; i < ccount; i++) begin
+                            code = $fscanf(fd, "%h", expect32);
+                            if (buffer[i][31:0] !== expect32)
+                                fail($sformatf("after frame %0d: capture channel %0d sample %0d %h, model %h", frames, c, i, buffer[i][31:0], expect32));
+                        end
+                    end
+                    captures++;
                 end else if (cmd == "END") begin
                     break;
                 end
             end
             $fclose(fd);
-            $display("%s %-45s frames %5d  clocks per frame max %4d mean %6.1f  mismatches %0d",
+            $display("%s %-45s frames %5d  clocks per frame max %4d mean %6.1f  captures %0d  mismatches %0d",
                      errors == 0 ? "PASS" : "FAIL", title, frames_checked, max_clocks,
-                     frames_checked == 0 ? 0.0 : real'(sum_clocks) / frames_checked, errors);
+                     frames_checked == 0 ? 0.0 : real'(sum_clocks) / frames_checked, captures, errors);
             total_errors += errors;
         end
         $fclose(lst);

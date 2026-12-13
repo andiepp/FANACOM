@@ -9,6 +9,7 @@
     <Project Path="ide/AnalogComputer.Panel/AnalogComputer.Panel.csproj" />
   </Folder>
   <Folder Name="/tools/">
+    <Project Path="tools/BoardCheck/BoardCheck.csproj" />
     <Project Path="tools/Measure/Measure.csproj" />
     <Project Path="tools/RtlVectors/RtlVectors.csproj" />
   </Folder>

@@ -10,6 +10,7 @@ same day (IDE 0.3.0). The retro look and the rack view (section 6.8) followed
 on 2026-12-13 after the user approved the mockup (IDE 0.4.0).
 Phase 3 (RTL engine) built 2026-12-13: bit-exact with the model, 200 MHz met
 (section 4.8); confirmed by the user 2026-12-13, with D8 = per-patch frame.
+Phase 4 (board) built 2026-12-13: all examples bit-exact live on the board (section 4.9).
 Open decisions are listed in section 10. The classic analog-computer symbols
 were chosen by the user on 2026-12-12 (section 3).
 
@@ -356,7 +357,82 @@ the status bar shows the frame and the clocks, for example *1 µs frame · 59 of
 for phase 4. The signal generators keep their 50 kHz limit; on the 2 µs frame
 that is 10 frames per period.
 
-## 5. ARM program and protocol
+### 4.9 The board (phase 4, 2026-12-13)
+
+**Block design** (`fpga/board/build_hw.tcl`): the Zynq PS with the board
+preset, and the engine as one AXI4-Lite slave (`fpga/rtl/fanacom_top.v`) at
+0x43C00000 on M_AXI_GP0. The PS side of the bus runs at 100 MHz (FCLK0), the
+engine at 200 MHz (FCLK1); the AXI interconnect between them has a clock
+converter, so the engine sees one clock. The four green LEDs are the lamps:
+LD0 IC, LD1 OP, LD2 HOLD, LD3 overload. The engine stays a self-contained AXI
+block, so phase 8 can put it beside other PS software (decision D1).
+
+**AXI-Lite wrapper.** An engine register at word address *a* is at byte
+address 8·*a*: the low word at +0, the high word at +4. Writing the high word
+sends both words to the engine's queue (the response waits while the queue is
+full); reading the low word reads the engine and keeps the high word for a
+read at +4. From 0x80000: identification "FANA", wrapper version, engine
+clock in Hz, and a register that resets the engine. The AXI side resets only
+with the system reset, so a reset of the engine never loses a transfer.
+
+**Capture unit** (4.6, as built). Four channels, each any value slot, 4096
+samples of 32 bits each (the full Q2.30 value, so the comparison with SIM is
+bit for bit; 16 block RAMs as the estimate). After every OP frame it reads
+the four slots from its own copy of the value slots in four clocks and
+decides in a fifth; the host queue waits meanwhile. Modes: start at the next
+run start (REP: every run; also a manual OP from IC), at the next OP frame,
+or when channel A rises through zero (a comparator output on A triggers on its
+edge), with a timeout after which it starts anyway (the scope's AUTO). Then
+one sample every *decimation* OP frames until *length* samples are in.
+`CaptureModel` in the engine library is the same unit in C#, bit for bit.
+
+| Write | Address | Read | Address |
+|---|---|---|---|
+| capture slots, A in bits 7..0 … D in 31..24 | 0x010A | capture: samples taken, state, timeout flag | 0x0306 |
+| decimation (OP frames per sample) | 0x010B | run frames at the first sample | 0x0307 |
+| length (1 … 4096) | 0x010C | samples | 0x8000 + channel·0x1000 + sample |
+| arm: 0 off, 1 run start, 2 next frame, 3 channel A | 0x010D | | |
+| timeout for mode 3 (0: wait) | 0x010E | | |
+
+**Verification.** `tools/RtlVectors` arms the capture in every phase of its
+script (run start in IC, channel A with an input that rises through zero,
+the timeout, REP across runs, the next frame, a long record), and the
+testbench checks state, count, trigger frame, timeout flag and every sample:
+all 14 cases bit-exact at full length. With `run_sim.ps1 -Axi` the same
+testbench goes through the AXI wrapper, transfer by transfer as the PS makes
+them: all 14 cases bit-exact.
+
+**Build.** The whole design (PS, interconnect, wrapper, engine with capture)
+uses 6,736 LUTs (1,419 as memory), 9,487 flip-flops, 20 DSP48 and 54 block
+RAM tiles of the XC7Z020. The first build missed 200 MHz by 4 ns: the
+capture's decision did its wide compares (timeout, decimation, count) in the
+clock that decides. It now works them out while the four channels are read,
+and the decision clock only selects. With that, **200 MHz is met in the full
+design, worst setup slack +0.002 ns, hold +0.025 ns** (after the post-route
+optimisation). The margin is zero: any change to the engine can tip it, and
+then the next step is one of the fixes of 4.8 again, or a lower engine clock
+(150 MHz from an MMCM: 150 clocks per 1 µs frame, all examples still fit).
+
+**On the board** (2026-12-13, loaded over JTAG with `fpga/board/sw/run.tcl`).
+`tools/BoardCheck <port> live` runs every example as a single run on the
+engine's own frame clock, 2,010,000 frames (2.01 s) each, and compares the
+capture of its four scope channels (4,000 samples each) and the integrator
+states with the model: **all 11 examples bit-exact, no late frame**; the
+phase's "done when". `BoardCheck <port> vectors` replays the RTL vectors over
+the serial port, every frame stepped and compared: **all 14 cases bit-exact**
+(the RTL testbench's cases, with their 5 captures each). `BoardCheck <port> machine`
+drives the IDE's Board machine: a REP sweep equals the model's run sample for
+sample, real time (speed 1.000), manual OP sweeps, a turned potentiometer, and
+a patch on the 2 µs frame (500 k frames a second): all pass.
+
+**IDE 0.6.0.** The Machine menu switches between SIM and the board on a
+serial port. Both machines get every change, so SIM is ready when the board
+goes. The board's display is one read-ranges command every 50 ms (status,
+values, peaks, overload words, the capture's new samples); its scope sweeps
+are the capture unit's, armed for each sweep with the scope's channels, time
+base and trigger (run start in REP and single runs, channel A or AUTO in
+manual OP). Halt on overload acts within one poll on the board, at the frame
+in SIM.## 5. ARM program and protocol
 
 Bare metal on Cortex-A9 core 0:
 
@@ -364,6 +440,13 @@ Bare metal on Cortex-A9 core 0:
   registers: write shadow table, switch tables, write coefficient, mode and
   REP times, read values, flags, peaks, capture data, board identification;
 - framed binary messages with a checksum; every command is answered;
+  as built (firmware 1.0, 921,600 baud): 0xA5, command, length (2), payload,
+  CRC-16/CCITT-FALSE (2); the answer has the command with bit 7 set and a
+  status byte first. Commands: 0x01 hello, 0x02 write (address, 64-bit data),
+  0x03 read (64 bits), 0x04 read block (low words of consecutive addresses),
+  0x05 reset the engine, 0x06 write block (consecutive addresses, 32-bit data),
+  0x07 read ranges (several blocks in one answer: the IDE's display poll);
+  BoardLink in the engine library is the PC side;
 - later (phase 6): a startup patch stored in the QSPI flash, so the board runs
   a problem without a PC, and Ethernet for continuous streaming.
 
@@ -521,7 +604,7 @@ Each phase is confirmed by the user before the next starts.
 
 - **200 MHz** for BRAM, two DSP48 stages and the limiter may need extra
   pipeline stages; the fallback is 100 MHz with a 2 µs frame. *Phase 3:* met
-  for the engine alone with +0.075 ns; the full design of phase 4 has to keep it.
+  for the engine alone with +0.075 ns. *Phase 4:* met in the full design with +0.002 ns, no margin left (4.9).
 - **Integration error** differs from a real machine's (drift, offset and
   bandwidth limits there; discretisation here). Stiff problems and very high
   time scales (k0 = 1000 with weight 10 gives 10⁴/s, ω·h = 0.01) need the

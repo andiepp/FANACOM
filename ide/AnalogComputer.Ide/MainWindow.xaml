@@ -1,4 +1,4 @@
-<Window x:Class="AnalogComputer.Ide.MainWindow"
+﻿<Window x:Class="AnalogComputer.Ide.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:AnalogComputer.Ide"
@@ -140,6 +140,9 @@
                 <MenuItem Header="Zoom _out" Click="ZoomOut_Click" />
                 <MenuItem Header="Zoom _100 %" Click="Zoom100_Click" />
                 <MenuItem Header="Zoom to _fit" Click="ZoomFit_Click" />
+            </MenuItem>
+            <MenuItem Header="_Machine" x:Name="MachineMenu" SubmenuOpened="MachineMenu_Opened">
+                <MenuItem Header="_SIM" />
             </MenuItem>
             <MenuItem Header="_Help">
                 <MenuItem Header="_How to patch" InputGestureText="F1" Click="HowTo_Click" />
