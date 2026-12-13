@@ -109,6 +109,21 @@ public sealed class RackLayout
         }
         Field("SCOPE", null, 4);
         Field("ANALOG INPUTS", ElementType.Input, cap.Inputs);
+        // the board's own periphery (design 6.11): switches, buttons, RGB LEDs
+        {
+            var parts = Enumerable.Range(0, cap.Switches).Select(i => (Name: $"SW{i}", Type: ElementType.Switch))
+                .Concat(Enumerable.Range(0, cap.Buttons).Select(i => (Name: $"BTN{i}", Type: ElementType.Button)))
+                .Concat(Enumerable.Range(0, cap.Leds).Select(i => (Name: $"LD{ElementType.Led.FirstNumber + i}", Type: ElementType.Led))).ToList();
+            var r = new Rect(x, Margin, parts.Count * SlotWidth + 2 * Pad, RowHeight);
+            l.Fields.Add(new RackField(BoardSupport.BoardName, r, C("#2F5D45"), C("#1F4230")));
+            for (int i = 0; i < parts.Count; i++)
+            {
+                var slot = new RackSlot(parts[i].Name, parts[i].Type, new Rect(r.X + Pad + i * SlotWidth, r.Y + Header, SlotWidth, AmpHeight));
+                l.Slots.Add(slot);
+                l.AddJacks(slot, parts[i].Type);
+            }
+            x = r.Right + Gap;
+        }
         // the patch's rows
         var rack = doc.Rack ?? new RackSetup();
         int rows = rack.Rows + 1;
@@ -176,9 +191,13 @@ public sealed class RackLayout
             else
                 Add(new RackJack(slot.Element, p.Name, JackKind.Input, new Point(xin, b.Y + 50 + i * Pitch), 0));
         }
-        for (int k = 0; k < 3; k++)
-            Add(new RackJack(slot.Element, "out", JackKind.Output, new Point(xout, b.Y + 186 + k * Pitch), k));
+        if (type.HasOutput)
+            for (int k = 0; k < 3; k++)
+                Add(new RackJack(slot.Element, "out", JackKind.Output, new Point(xout, b.Y + 186 + k * Pitch), k));
     }
+
+    /// <summary>The lever of a switch or the cap of a button: a click there flips or presses it.</summary>
+    public static Rect KeyArea(RackSlot s) => new(s.Bounds.X + 6, s.Bounds.Y + 40, SlotWidth - 12, 70);
 
     public RackSlot? Slot(string element) => slotOf.GetValueOrDefault(element);
 
@@ -231,6 +250,11 @@ public sealed class RackView : FrameworkElement
     private RackJack? hoverJack;
     private string? probed;
     private RackModuleType? placing;
+    private string? pressedKey;
+
+    /// <summary>A switch or button is on: the machine's value (the board's pins), else its setting.</summary>
+    private bool KeyOn(string name, PanelElement? el) =>
+        el is not null && (Editor?.ValueOf(name) is { } v ? v > 0.5 : el.Setting > 0);
     private RackModule? moving;
     private Vector grab;
 
@@ -436,7 +460,7 @@ public sealed class RackView : FrameworkElement
         // overload lamps of the modules in use
         foreach (var slot in layout.Slots)
         {
-            if (slot.Type is not { } t || t.Kind is ElementKind.Potentiometer or ElementKind.Reference or ElementKind.Input || document.Find(slot.Element) is null)
+            if (slot.Type is not { } t || t.Kind is ElementKind.Potentiometer or ElementKind.Reference or ElementKind.Input || BoardSupport.IsBoard(t.Kind) || document.Find(slot.Element) is null)
                 continue;
             Retro.Lamp(dc, RackLayout.LampOf(slot), 4.5, Retro.LampRed, s is not null && s.Overloaded(slot.Element));
         }
@@ -602,7 +626,7 @@ public sealed class RackView : FrameworkElement
         dc.DrawRoundedRectangle(Retro.Solid(Retro.Alpha(Colors.Black, el is null ? 0.15 : 0.35)), null, plate, 2, 2);
         Center(slot.Element, 12.5, el is null ? Retro.Alpha(Cream, 0.55) : Cream, b.Y + 3);
         var kind = slot.Type.Kind;
-        if (kind is not (ElementKind.Potentiometer or ElementKind.Reference or ElementKind.Input) && el is null)
+        if (kind is not (ElementKind.Potentiometer or ElementKind.Reference or ElementKind.Input) && !BoardSupport.IsBoard(kind) && el is null)
             Retro.Lamp(dc, RackLayout.LampOf(slot), 4.5, Retro.LampRed, false);
         switch (kind)
         {
@@ -634,6 +658,54 @@ public sealed class RackView : FrameworkElement
                 dc.DrawEllipse(Retro.Metal, null, tip, 3.4, 3.4);
                 if (el is null)
                     Center("off", 9, Retro.Alpha(Cream, 0.6), b.Y + 128);
+                break;
+            }
+            case ElementKind.Switch:
+            {
+                // a toggle: up on (+1), down off (its off value)
+                var area = RackLayout.KeyArea(slot);
+                bool on = KeyOn(slot.Element, el);
+                Center("+1", 10, Cream, area.Y - 2);
+                Center(el is { OffValue: < 0 } ? "−1" : "0", 10, Cream, area.Bottom - 12);
+                var c = new Point(area.X + area.Width / 2, area.Y + area.Height / 2);
+                dc.DrawRoundedRectangle(Retro.Solid(Retro.C("#15171A")), null, new Rect(c.X - 8, c.Y - 14, 16, 28), 3, 3);
+                dc.DrawEllipse(Retro.Metal, Retro.Pen(Retro.Alpha(Colors.Black, 0.6), 0.8), c, 6, 6);
+                var tip = new Point(c.X, c.Y + (on ? -15 : 15));
+                dc.DrawLine(Retro.Pen(Retro.C("#C9CDD2"), 4.5), c, tip);
+                dc.DrawEllipse(Retro.Metal, null, tip, 3.4, 3.4);
+                Center(on ? "ON" : "OFF", 9, Retro.Alpha(Cream, el is null ? 0.45 : 0.8), b.Y + 128);
+                break;
+            }
+            case ElementKind.Button:
+            {
+                // a round cap, lit and sunk while pressed
+                var area = RackLayout.KeyArea(slot);
+                bool on = KeyOn(slot.Element, el);
+                var c = new Point(area.X + area.Width / 2, area.Y + area.Height / 2);
+                dc.DrawEllipse(Retro.Solid(Retro.C("#121416")), Retro.Pen(Retro.Alpha(Colors.White, 0.12), 1), c, 14, 14);
+                dc.DrawEllipse(Retro.Solid(on ? Retro.C("#E8B04A") : Retro.C("#6B7077")), Retro.Pen(Retro.Alpha(Colors.Black, 0.6), 1), c, on ? 10 : 11, on ? 10 : 11);
+                if (!on)
+                    dc.DrawEllipse(Retro.Solid(Retro.Alpha(Colors.White, 0.18)), null, new Point(c.X - 3, c.Y - 3), 4, 4);
+                Center(on ? "+1" : el is { OffValue: < 0 } ? "−1" : "0", 10, Cream, area.Bottom - 10);
+                break;
+            }
+            case ElementKind.Led:
+            {
+                // the colours of the inputs, mixed in a lens
+                foreach (var (colour, k) in BoardSupport.Colours.Select((c, k) => (c, k)))
+                {
+                    var t = Retro.Text(colour, 9, Retro.Alpha(Cream, 0.7), dip);
+                    dc.DrawText(t, new Point(b.X + 4, b.Y + 50 + k * RackLayout.Pitch - t.Height / 2));
+                }
+                double Level(string colour) => document.WireAt(slot.Element, colour) is { } w && Editor?.ValueOf(w.From) is { } v ? Math.Clamp(v, 0, 1) : 0;
+                double cr = Level("r"), cg = Level("g"), cb = Level("b"), peak = Math.Max(cr, Math.Max(cg, cb));
+                var c = new Point(b.X + b.Width / 2, b.Y + 160);
+                dc.DrawEllipse(Retro.Solid(Retro.C("#2A2C30")), Retro.Pen(Retro.Alpha(Colors.White, 0.15), 1), c, 12, 12);
+                if (peak > 0.004)
+                {
+                    var glow = Color.FromArgb((byte)(255 * Math.Min(1, 0.35 + peak)), (byte)(255 * cr / peak), (byte)(255 * cg / peak), (byte)(255 * cb / peak));
+                    dc.DrawEllipse(new RadialGradientBrush(glow, Color.FromArgb(0, glow.R, glow.G, glow.B)), null, c, 12 + 8 * peak, 12 + 8 * peak);
+                }
                 break;
             }
             case ElementKind.Generator:
@@ -814,6 +886,33 @@ public sealed class RackView : FrameworkElement
             }
             return;
         }
+        // the board's switches and buttons (design 6.11): one not in use comes onto the patch first
+        if (layout.SlotAt(p) is { Type: { Kind: ElementKind.Switch or ElementKind.Button } } ks && RackLayout.KeyArea(ks).Contains(p) && Editor is { } ed)
+        {
+            if (ed.BoardKeys)
+            {
+                Message?.Invoke($"{ks.Element} is the board's own: {(ks.Type.Kind == ElementKind.Switch ? "move" : "press")} it on the board");
+                return;
+            }
+            if (document.Find(ks.Element) is null && ks.Type.Kind == ElementKind.Switch)
+            {
+                // a switch not in use comes onto the patch switched on: one step
+                Change(() => Ensure(ks.Element).Setting = 1);
+                Message?.Invoke($"{ks.Element} on: +1");
+                return;
+            }
+            if (document.Find(ks.Element) is null)
+                Change(() => Ensure(ks.Element));
+            var key = document[ks.Element];
+            if (key.Kind == ElementKind.Switch)
+                ed.Toggle(key);
+            else
+            {
+                ed.Press(key, true);
+                pressedKey = key.Name;
+            }
+            return;
+        }
         if (layout.SlotAt(p) is { Type: { Kind: ElementKind.Reference } } rs && RackLayout.SignSwitch(rs).Contains(p))
         {
             Change(() =>
@@ -941,6 +1040,9 @@ public sealed class RackView : FrameworkElement
                 SetChannel(j.Element, dragChannel);
                 break;
         }
+        if (pressedKey is not null && document.Find(pressedKey) is { } released && Editor is { } edr)
+            edr.Press(released, false);
+        pressedKey = null;
         drag = DragMode.None;
         dragSource = null;
         moving = null;

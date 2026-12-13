@@ -1,6 +1,6 @@
 # FANACOM — the FPGA analog computer
 
-**User manual, version 1.1**
+**User manual, version 1.2**
 
 Dr. Andreas Eppinger
 
@@ -135,6 +135,9 @@ S32, and so on). **F2** shows help for the selected element.
 | Reference (R) | as needed | +1 or −1 MU. A constant is a reference through a potentiometer. |
 | Analog input (A) | 9 | The board's inputs A0 … A8. In SIM: a value set with the mouse wheel. |
 | Signal generator (G) | 4 | y = A·wave(2π·f·t): sine, ramp or square; f up to 50 kHz, A from 0 to 1. The phase starts at 0 in IC; HOLD stops it. |
+| Switch (SW0, SW1) | 2 | The board's slide switches: +1 when on, otherwise the off value (0 or −1). Section 9.7. |
+| Button (BTN0 … BTN3) | 4 | The board's push buttons: +1 while pressed, otherwise the off value (0 or −1). |
+| RGB LED (LD4, LD5) | 2 | The board's RGB LEDs: inputs r, g, b from dark (0 and below) to full (+1). No output. |
 
 An open input jack is 0.
 
@@ -172,6 +175,8 @@ An open input jack is 0.
 | Reference | Double click, or right click → +1 / −1. |
 | Signal generator | Mouse wheel: frequency ±1 % (Shift ±0.1 %); double click to type it ("440", "2.5k"). Right click: waveform, frequency, amplitude. |
 | Analog input (SIM) | Mouse wheel or double click: its value in SIM. |
+| Switch | Click: on or off (SIM). Right click → Off value 0 or −1. |
+| Button | Pressed while the mouse holds it (SIM). Right click → Off value 0 or −1. |
 
 Every change is **live**: the running machine takes it in the next frame.
 
@@ -287,7 +292,8 @@ way round, with one undo history. The rack is saved with the patch.
 
 The rack has rows of 24 units, like the rails of a 19-inch rack. The **top
 row is fixed**: the scope's four channel jacks (on the board the outputs
-IO0 … IO3) and the analog inputs A0 … A8. Below it are the patch's rows,
+IO0 … IO3), the analog inputs A0 … A8 and the board's own switches, buttons
+and RGB LEDs (the field **ARTY Z7**, section 9.7). Below it are the patch's rows,
 and always one empty row to place into.
 
 The drawer on the left is the **library**:
@@ -326,6 +332,9 @@ New** starts from the rack of the patch that was open, with nothing in use.
 - **Potentiometers:** ten-turn dials with counters; the mouse wheel turns them.
   A named parameter's counter shows its value (section 5.4).
 - **References:** click the switch for +1 or −1.
+- **Switches and buttons** of the ARTY Z7 field: click a switch's lever to
+  flip it, hold a button's cap to press it (in SIM). An LED glows in the
+  colour of its inputs.
 - **Voltmeter:** click a module's name to put it on the voltmeter.
 - **Right click** on an element in use gives the same menu as in the patch
   editor.
@@ -418,6 +427,32 @@ every power-up the board loads it and starts it, with no PC connected.
 **Machine → Clear the board's startup patch** removes it; the board then waits
 in IC with nothing loaded.
 
+### 9.7 Switches, buttons and LEDs
+
+The board's slide switches **SW0, SW1**, push buttons **BTN0 … BTN3** and RGB
+LEDs **LD4, LD5** are elements of the patch, in the palette and in the rack's
+ARTY Z7 field.
+
+- A **switch** is +1 MU when on, a **button** +1 MU while pressed. Otherwise
+  they give their **off value**: 0 makes them a step into a sum (a load
+  switched on, a force applied); −1 makes them a control for a comparator's
+  c, which is ≥ 0 only while the switch is on.
+- An **RGB LED** has three inputs, r, g and b. Each colour is dark at 0 MU and
+  below and shines more as its input goes up to +1 MU. Plug a variable into
+  them to see it without a scope: the example *Switch, lag and LED* fades LD4
+  from red to green as a first-order lag follows the switch.
+
+In **SIM** a click flips a switch (one undo step), a button is pressed while
+the mouse holds it, and the LED symbols glow in the colour of their inputs.
+On the **board** the switches and buttons themselves decide: they are read on
+the board (debounced, 10 ms) and go into the machine without the PC, so they
+also work in a patch stored on the board (section 9.6); a click on them in the
+IDE only says so. The LEDs shine on the board at a quarter of their full
+current (the Arty's RGB LEDs are glaring), and the symbols show the same.
+A board image from before FANACOM 1.2 has no board support: the IDE then
+sends the switches' and buttons' values from the PC, as in SIM, and the LEDs
+stay dark.
+
 ## 10. Files and examples
 
 Patches are saved as readable text files (`.acpatch`, JSON) with **File →
@@ -440,6 +475,7 @@ The **Examples** menu has:
 | Bouncing ball | A comparator reverses the speed at the floor. |
 | Heat conduction in a rod | A partial differential equation by the method of lines. |
 | Low-pass filter | A signal generator through a first-order filter. |
+| Switch, lag and LED | The board's switch, a first-order lag, and an RGB LED that shows it (section 9.7). |
 
 ![Bouncing ball: the comparator reverses the speed at the floor](images/bouncing-ball.png)
 

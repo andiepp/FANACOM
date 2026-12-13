@@ -7,12 +7,12 @@ namespace AnalogComputer.Panel;
 /// The startup patch (design 4.11): the engine writes that load a patch on a freshly reset engine and set
 /// it running as it runs now, so the board's ARM program can replay them from its flash at power-up.
 /// The table, initial values, the analog inputs and comparator pins (4.10), the outputs' channels (the
-/// scope's channels A..D), the frame period, then REP or a single run with their IC and OP times, or a
-/// mode set by hand.
+/// scope's channels A..D), the switches, buttons and LEDs on a board with the package (6.11), the frame
+/// period, then REP or a single run with their IC and OP times, or a mode set by hand.
 /// </summary>
 public static class StartupPatch
 {
-    public static (List<HardwareWrite>? Writes, string? Error) Build(PanelDocument doc, RunMode runMode, RunSettings run, Mode manual)
+    public static (List<HardwareWrite>? Writes, string? Error) Build(PanelDocument doc, RunMode runMode, RunSettings run, Mode manual, bool boardSupport = false)
     {
         var (table, error) = PanelCompiler.Build(doc);
         if (table is null)
@@ -26,6 +26,8 @@ public static class StartupPatch
             w.Add(new(H.InputMap + n, table.HasSlot($"A{n}") ? H.InputWord(table.SlotOf($"A{n}"), true) : 0));
         for (int k = 0; k < H.ComparatorPins; k++)
             w.Add(new(H.PinMap + k, table.HasSlot($"C{k + 1}") ? H.PinWord(table.SlotOf($"C{k + 1}"), true) : 0));
+        if (boardSupport)
+            w.AddRange(BoardSupport.MapWrites(doc, table));
         // the outputs IO0..IO3 follow the capture's channel slots; a channel that is off reads a slot kept at 0
         int zero = table.SlotNames.Length < H.MaxSlots ? H.ZeroSlot : 0;
         w.Add(new(H.Value + zero, 0));

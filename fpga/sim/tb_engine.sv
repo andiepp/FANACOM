@@ -27,16 +27,19 @@ module tb_engine;
     logic [31:0] wdata = '0, rdata;
     logic        awvalid = 1'b0, wvalid = 1'b0, arvalid = 1'b0, awready, wready, bvalid, arready, rvalid;
     logic [3:0]  led, dac, cmp;
+    logic [1:0]  sw = 2'b00;
+    logic [3:0]  btn = 4'b0000;
+    logic [5:0]  rgb;
     logic [1:0]  bresp, rresp;
 
-    fanacom_top dut (
+    fanacom_top #(.DEBOUNCE(40), .REFRESH_BITS(12)) dut (
         .s_axi_aclk(clk), .s_axi_aresetn(!rst),
         .s_axi_awaddr(awaddr), .s_axi_awprot(3'd0), .s_axi_awvalid(awvalid), .s_axi_awready(awready),
         .s_axi_wdata(wdata), .s_axi_wstrb(4'hF), .s_axi_wvalid(wvalid), .s_axi_wready(wready),
         .s_axi_bresp(bresp), .s_axi_bvalid(bvalid), .s_axi_bready(1'b1),
         .s_axi_araddr(araddr), .s_axi_arprot(3'd0), .s_axi_arvalid(arvalid), .s_axi_arready(arready),
         .s_axi_rdata(rdata), .s_axi_rresp(rresp), .s_axi_rvalid(rvalid), .s_axi_rready(1'b1),
-        .led(led), .an_p(9'd0), .an_n(9'd0), .dac(dac), .cmp(cmp));
+        .led(led), .an_p(9'd0), .an_n(9'd0), .dac(dac), .cmp(cmp), .sw(sw), .btn(btn), .rgb(rgb));
 
     // AXI4-Lite transfers as the PS makes them; every task starts and ends 1 ns after a clock edge
     task automatic axi_write(input logic [19:0] a, input logic [31:0] d);
@@ -98,6 +101,9 @@ module tb_engine;
     logic        chan_v_o, chan_op_o;
     logic        cmp_v_o, cmp_dec_o;
     logic [7:0]  cmp_slot_o;
+    logic        slot_we_o;
+    logic [7:0]  slot_addr_o;
+    logic [31:0] slot_val_o;
     ac_engine dut (.*);
 
     task automatic push(input logic [15:0] a, input logic [63:0] d);
@@ -355,6 +361,73 @@ module tb_engine;
             total_errors += errors;
         end
 
+        // the board support package (6.11): SW1 and BTN2 into two free slots, LD4 r and LD5 g showing slots
+        begin
+            logic [63:0] v, r;
+            int sa, sb, sc, on0, on4;
+            errors = 0;
+            sa = slots;  sb = slots + 1;  sc = slots + 2;
+            push(16'hF041, {32'd0, 22'd0, 1'b1, 1'b1, 8'(sa)});   // SW1 -> sa, off value -1
+            push(16'hF044, {32'd0, 22'd0, 1'b0, 1'b1, 8'(sb)});   // BTN2 -> sb, off value 0
+            repeat (200) @(posedge clk);
+            #1 wait_idle();
+            read_one(16'(sa), v);
+            if (v[31:0] != 32'hC0000000) fail($sformatf("SW1 off: slot %0d %h, expected -1", sa, v[31:0]));
+            read_one(16'(sb), v);
+            if (v[31:0] != 32'h00000000) fail($sformatf("BTN2 released: slot %0d %h, expected 0", sb, v[31:0]));
+            // a bounce shorter than the debounce time changes nothing
+            repeat (5) begin
+                btn[2] = 1'b1;  repeat (10) @(posedge clk);
+                btn[2] = 1'b0;  repeat (10) @(posedge clk);
+            end
+            repeat (200) @(posedge clk);
+            #1 read_one(16'(sb), v);
+            if (v[31:0] != 32'h00000000) fail($sformatf("BTN2 bounce: slot %0d %h", sb, v[31:0]));
+            sw[1] = 1'b1;  btn[2] = 1'b1;
+            repeat (300) @(posedge clk);
+            #1 wait_idle();
+            read_one(16'(sa), v);
+            if (v[31:0] != 32'h40000000) fail($sformatf("SW1 on: slot %0d %h, expected +1", sa, v[31:0]));
+            read_one(16'(sb), v);
+            if (v[31:0] != 32'h40000000) fail($sformatf("BTN2 pressed: slot %0d %h, expected +1", sb, v[31:0]));
+            read_one(16'hF041, r);
+            if (r[31:0] != {15'd0, 1'b1, 6'd0, 1'b1, 1'b1, 8'(sa)}) fail($sformatf("SW1 register: %h", r[31:0]));
+            btn[2] = 1'b0;
+            repeat (300) @(posedge clk);
+            #1 wait_idle();
+            read_one(16'(sb), v);
+            if (v[31:0] != 32'h00000000) fail($sformatf("BTN2 released again: slot %0d %h", sb, v[31:0]));
+
+            // LEDs: LD4 r on SW1's slot (+1: full, rewritten every 4096 clocks), LD5 g on sc written with 0.5
+            push(16'hF050, {32'd0, 23'd0, 1'b1, 8'(sa)});
+            push(16'hF054, {32'd0, 23'd0, 1'b1, 8'(sc)});
+            push(16'(sc), 64'h20000000);
+            repeat (6000) @(posedge clk);
+            #1 read_one(16'hF050, r);
+            if (r[31:16] != 16'hFFFF || r[8:0] != {1'b1, 8'(sa)}) fail($sformatf("LD4 r register: %h", r[31:0]));
+            read_one(16'hF054, r);
+            if (r[31:16] != 16'h8000) fail($sformatf("LD5 g register: %h, expected code 8000", r[31:0]));
+            on0 = 0;  on4 = 0;
+            repeat (65536) begin
+                repeat (8) @(posedge clk);
+                on0 += rgb[0];  on4 += rgb[4];
+                if (rgb[1] || rgb[2] || rgb[3] || rgb[5]) begin fail("an LED that is off shines"); break; end
+            end
+            #1;
+            if (on0 < 16382 || on0 > 16384) fail($sformatf("LD4 r: %0d ones in 65536, expected 16383 (a quarter)", on0));
+            if (on4 < 8191 || on4 > 8193) fail($sformatf("LD5 g: %0d ones in 65536, expected 8192", on4));
+            push(16'(sc), 64'hE0000000);                           // -0.5: dark
+            repeat (50) @(posedge clk);
+            #1 read_one(16'hF054, r);
+            if (r[31:16] != 16'd0) fail($sformatf("LD5 g below 0: code %h", r[31:16]));
+            sw[1] = 1'b0;
+            push(16'hF041, 64'd0);  push(16'hF044, 64'd0);  push(16'hF050, 64'd0);  push(16'hF054, 64'd0);
+            repeat (100) @(posedge clk);
+            #1;
+            if (rgb != 6'd0) fail($sformatf("LEDs off: %b", rgb));
+            $display("%s %-45s mismatches %0d", errors == 0 ? "PASS" : "FAIL", "Board support (switches, buttons, LEDs)", errors);
+            total_errors += errors;
+        end
         // the stream (4.11): channels on slots 0..3, OP, decimation 3, ten frames one by one; then the
         // FIFO holds the frames 1, 4, 7, 10, 16 bits of each channel (value >> 16)
         begin

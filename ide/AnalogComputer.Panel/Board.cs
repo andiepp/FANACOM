@@ -148,7 +148,7 @@ public sealed class Board : IMachine
     {
         if (link.Info is not { CanStorePatch: true })
             throw new BoardException("the board's firmware keeps no startup patch (firmware 1.1 does)");
-        var (writes, error) = StartupPatch.Build(doc, runMode, run, requested);
+        var (writes, error) = StartupPatch.Build(doc, runMode, run, requested, BoardSupport);
         if (writes is null)
             throw new BoardException(error ?? "the patch does not build");
         link.StoreStartupPatch(writes);
@@ -172,6 +172,9 @@ public sealed class Board : IMachine
 
     /// <summary>The board has the outside world (design 4.10): XADC inputs, DAC outputs, comparator pins.</summary>
     public bool OutsideWorld => link.Info is { } i && i.WrapperVersion >= H.OutsideWorldVersion;
+
+    /// <summary>The board reads its switches and buttons and drives its RGB LEDs itself (design 6.11).</summary>
+    public bool BoardSupport => link.Info is { } i && i.WrapperVersion >= H.BoardSupportVersion;
     public Snapshot? Latest => latest;
     public string? Error { get; private set; }
     public Table? Table { get; private set; }
@@ -191,6 +194,11 @@ public sealed class Board : IMachine
         double newWindow = doc.Scope.Window;
         double newOp = doc.Run.OpSeconds;
         var inputs = doc.Elements.Where(e => e.Kind == ElementKind.Input).Select(e => (e.Name, e.Setting)).ToArray();
+        // the board support package: switches and buttons by their wrapper index, LED colours and their sources
+        var keys = doc.Elements.Where(e => Panel.BoardSupport.IsKey(e.Kind))
+            .Select(e => (e.Name, Index: Panel.BoardSupport.KeyIndex(e), Negative: e.OffValue < 0, Value: Panel.BoardSupport.KeyValue(e))).ToArray();
+        var colours = doc.Wires.Where(w => doc.Find(w.To) is { Kind: ElementKind.Led })
+            .Select(w => (Index: Panel.BoardSupport.ColourIndex(doc[w.To], w.Port), Source: w.From)).ToArray();
         bool halt = doc.Run.HaltOnOverload;
         if (table is null)
         {
@@ -249,6 +257,20 @@ public sealed class Board : IMachine
                         long v = Math.Clamp(table.Formats.ToValue(value), -table.Formats.Limit, table.Formats.Limit);
                         writes.Add(new(H.Value + table.SlotOf(name), (ulong)v & 0xFFFF_FFFF));
                     }
+            if (BoardSupport)
+            {
+                // the board writes its switches and buttons into their slots and lights the LEDs (design 6.11)
+                for (int k = 0; k < H.Keys; k++)
+                    writes.Add(new(H.KeyMap + k, keys.FirstOrDefault(x => x.Index == k) is { Name: not null } key && table.HasSlot(key.Name)
+                        ? H.KeyWord(table.SlotOf(key.Name), true, key.Negative) : 0));
+                for (int j = 0; j < H.LedColours; j++)
+                    writes.Add(new(H.LedMap + j, colours.FirstOrDefault(x => x.Index == j) is { Source: not null } c && table.HasSlot(c.Source)
+                        ? H.LedWord(table.SlotOf(c.Source), true) : 0));
+            }
+            else
+                foreach (var key in keys)      // an older board image: the IDE's switches, as in SIM
+                    if (table.HasSlot(key.Name))
+                        writes.Add(new(H.Value + table.SlotOf(key.Name), (ulong)table.Formats.ToValue(key.Value) & 0xFFFF_FFFF));
             // a channel that is off reads a slot no element writes, kept at 0 (its output stays at 1.65 V)
             zeroSlot = table.SlotNames.Length < H.MaxSlots ? H.ZeroSlot : 0;
             writes.Add(new(H.Value + zeroSlot, 0));

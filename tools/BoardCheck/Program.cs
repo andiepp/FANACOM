@@ -7,6 +7,7 @@
 //   dotnet run --project tools/BoardCheck -- <port> io          the outside world (4.10) with nothing wired: inputs, DAC codes, a comparator pin
 //   dotnet run --project tools/BoardCheck -- <port> stream      the stream (4.11) at 40 kS/s against the model, sample for sample, nothing lost
 //   dotnet run --project tools/BoardCheck -- <port> patch       the startup patch (4.11): store, read back, run as at power-up, clear
+//   dotnet run --project tools/BoardCheck -- <port> keys [s]    switches, buttons, RGB LEDs (6.11): LED codes, then the keys by hand
 //
 // "vectors" is the RTL testbench over the serial port: every write, every frame stepped and compared.
 // "live" runs every example as a single run on the engine's own frame clock (1 µs or 2 µs) and compares
@@ -21,7 +22,7 @@ using H = AnalogComputer.Engine.HardwareImage;
 
 if (args.Length < 2)
 {
-    Console.WriteLine("usage: BoardCheck <port> info|vectors|live|machine|io|stream|patch");
+    Console.WriteLine("usage: BoardCheck <port> info|vectors|live|machine|io|stream|patch|keys [seconds]");
     return 2;
 }
 if (args[1] == "machine")
@@ -40,6 +41,7 @@ return args[1] switch
     "io" => IoCheck.Run(link, info),
     "stream" => StreamCheck.Run(link, info),
     "patch" => PatchCheck.Run(link, info),
+    "keys" => KeysCheck.Run(link, info, args.Length > 2 ? double.Parse(args[2], CultureInfo.InvariantCulture) : 60),
     _ => 2,
 };
 
@@ -818,6 +820,130 @@ static class PatchCheck
             Console.WriteLine("note: the flash held a startup patch before; it is now this check's Lorenz patch");
         link.ResetEngine();
         Console.WriteLine($"{(errors == 0 ? "ALL PASS" : "FAILED")}: startup patch check, {errors} failures");
+        return errors == 0 ? 0 : 1;
+    }
+}
+
+/// <summary>
+/// The board support package (design 6.11): the LED codes, then the switches and buttons by hand. Each key
+/// is mapped into a slot, and one LED colour shows that same slot, so the board lights up by itself.
+/// </summary>
+static class KeysCheck
+{
+    public static int Run(BoardLink link, BoardInfo info, double seconds)
+    {
+        if (info.WrapperVersion < H.BoardSupportVersion)
+        {
+            Console.WriteLine($"FAIL the board's wrapper {info.WrapperVersion:X8} has no board support (needs {H.BoardSupportVersion:X8})");
+            return 1;
+        }
+        int errors = 0;
+        void Check(bool ok, string what)
+        {
+            Console.WriteLine($"{(ok ? "PASS" : "FAIL")} {what}");
+            errors += ok ? 0 : 1;
+        }
+        string[] keys = ["SW0", "SW1", "BTN0", "BTN1", "BTN2", "BTN3"];
+        string[] colours = ["LD4 red", "LD4 green", "LD4 blue", "LD5 red", "LD5 green", "LD5 blue"];
+
+        // the keys as SIM's elements, each into a summer (a slot each); A0..A5 as six host-written value slots
+        var doc = new PanelDocument();
+        for (int k = 0; k < keys.Length; k++)
+        {
+            doc.Add(k < 2 ? ElementType.Switch : ElementType.Button, 0, 60 * k, keys[k]);
+            doc.Add(ElementType.Summer, 150, 60 * k, $"S{k + 1}");
+            doc.Connect(keys[k], $"S{k + 1}", "in1");
+            doc.Add(ElementType.Input, 300, 60 * k);
+            doc.Add(ElementType.Summer, 450, 60 * k, $"S{k + 7}");
+            doc.Connect($"A{k}", $"S{k + 7}", "in1");
+        }
+        var t = PanelCompiler.Build(doc).Table!;
+        int[] keySlot = [.. keys.Select(t.SlotOf)];
+        int[] valSlot = [.. Enumerable.Range(0, 6).Select(n => t.SlotOf($"A{n}"))];
+
+        link.ResetEngine();
+        var w = new List<HardwareWrite>();
+        w.AddRange(H.Load(t, 0));
+        w.AddRange(H.InitialValues(t));
+        w.Add(new(H.ClearStates, 0xFFFFF));
+        w.Add(new(H.Bank, 0));
+        w.Add(new(H.Period, (ulong)H.PeriodClocks(t)));
+        for (int k = 0; k < keys.Length; k++)
+            w.Add(new(H.KeyMap + k, H.KeyWord(keySlot[k], true, k == 1)));     // SW1 with off value -1
+        for (int j = 0; j < 6; j++)
+            w.Add(new(H.LedMap + j, H.LedWord(valSlot[j], true)));
+        w.Add(new(H.Mode, (ulong)Mode.IC));
+        link.WriteAll(w);
+        Thread.Sleep(100);
+
+        // the maps read back; each key's slot holds +1 or its off value, as its pin says
+        var km = link.ReadBlock(H.KeyMap, keys.Length);
+        for (int k = 0; k < keys.Length; k++)
+        {
+            bool on = (km[k] >> 16 & 1) != 0;
+            int value = (int)(uint)link.ReadOne(H.ReadValue + keySlot[k]);
+            int expect = on ? 1 << 30 : k == 1 ? -(1 << 30) : 0;
+            Check((km[k] & 0x3FF) == H.KeyWord(keySlot[k], true, k == 1) && value == expect,
+                $"{keys[k]}: map {km[k] & 0x3FF:X3}, now {(on ? "on" : "off")}, slot {value / (double)(1 << 30):+0.00;-0.00;0}");
+        }
+
+        // each colour in turn: full, then half; its code and a look at the board
+        for (int j = 0; j < 6; j++)
+        {
+            foreach (int v in new[] { 1 << 30, 1 << 29 })
+            {
+                var lw = new List<HardwareWrite>();
+                for (int n = 0; n < 6; n++)
+                    lw.Add(new(H.Value + valSlot[n], (ulong)(uint)(n == j ? v : 0)));
+                link.WriteAll(lw);
+                Thread.Sleep(v == 1 << 30 ? 900 : 600);
+                var codes = link.ReadBlock(H.LedMap, 6);
+                bool ok = Enumerable.Range(0, 6).All(n => (int)(codes[n] >> 16) == (n == j ? H.LedCode(v) : 0));
+                Check(ok, $"{colours[j]} {(v == 1 << 30 ? "full" : "half")}: code {codes[j] >> 16:X4}, the others dark");
+            }
+        }
+        link.WriteAll([.. Enumerable.Range(0, 6).Select(n => new HardwareWrite(H.Value + valSlot[n], 0))]);
+
+        // by hand: every key lights one colour by itself (the LED shows the key's own slot)
+        for (int j = 0; j < 6; j++)
+            link.WriteOne(H.LedMap + j, H.LedWord(keySlot[j], true));
+        for (int k = 0; k < keys.Length; k++)
+            link.WriteOne(H.KeyMap + k, H.KeyWord(keySlot[k], true, false));
+        Console.WriteLine();
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"now flip SW0, SW1 and press BTN0..BTN3, each at least once ({seconds:0} s):"));
+        Console.WriteLine("  SW0 = LD4 red, SW1 = LD4 green, BTN0 = LD4 blue, BTN1 = LD5 red, BTN2 = LD5 green, BTN3 = LD5 blue");
+        var seenOn = new bool[keys.Length];
+        var seenOff = new bool[keys.Length];
+        var last = new bool?[keys.Length];
+        bool agree = true;
+        var watch = Stopwatch.StartNew();
+        while (watch.Elapsed.TotalSeconds < seconds && !seenOn.Zip(seenOff).All(x => x.First && x.Second))
+        {
+            var m = link.ReadBlock(H.KeyMap, keys.Length);
+            var l = link.ReadBlock(H.LedMap, 6);
+            for (int k = 0; k < keys.Length; k++)
+            {
+                bool on = (m[k] >> 16 & 1) != 0;
+                (on ? seenOn : seenOff)[k] = true;
+                if (last[k] != on)
+                    Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"  {watch.Elapsed.TotalSeconds,5:0.0} s  {keys[k],-4} {(on ? "on" : "off")}"));
+                last[k] = on;
+                // the LED follows within a refresh: compare once the key has stayed put for a read
+                if (m[k] == link.ReadOne(H.KeyMap + k) && (l[k] >> 16 == 0xFFFF) != on && (link.ReadOne(H.LedMap + k) >> 16 == 0xFFFF) != on)
+                    agree = false;
+            }
+            Thread.Sleep(20);
+        }
+        for (int k = 0; k < keys.Length; k++)
+            Check(seenOn[k] && seenOff[k], $"{keys[k]}: seen {(seenOn[k] && seenOff[k] ? "on and off" : seenOn[k] ? "on only" : "off only")}");
+        Check(agree, "the LEDs followed the keys");
+
+        for (int j = 0; j < 6; j++)
+            link.WriteOne(H.LedMap + j, 0);
+        for (int k = 0; k < keys.Length; k++)
+            link.WriteOne(H.KeyMap + k, 0);
+        link.ResetEngine();
+        Console.WriteLine($"{(errors == 0 ? "ALL PASS" : "FAILED")}: switches, buttons and LEDs, {errors} failures");
         return errors == 0 ? 0 : 1;
     }
 }

@@ -35,7 +35,10 @@ module ac_engine (
     output logic        chan_op_o,   // that frame was an OP frame
     output logic        cmp_v_o,     // a comparator decided: its output slot and whether its control was >= 0
     output logic [7:0]  cmp_slot_o,
-    output logic        cmp_dec_o
+    output logic        cmp_dec_o,
+    output logic        slot_we_o,   // a value slot was written (result or host), a clock later: the LEDs (6.11)
+    output logic [7:0]  slot_addr_o,
+    output logic [31:0] slot_val_o
 );
 
     // ---- formats (design 4.4) -------------------------------------------------------------------
@@ -561,6 +564,9 @@ module ac_engine (
     logic [7:0]  v_waddr;
     logic [31:0] v_wdata;
     always_ff @(posedge clk) begin
+        slot_we_o   <= v_we && !rst;
+        slot_addr_o <= v_waddr;
+        slot_val_o  <= v_wdata;
         if (v_we) begin
             vram0[v_waddr] <= v_wdata;
             vram1[v_waddr] <= v_wdata;

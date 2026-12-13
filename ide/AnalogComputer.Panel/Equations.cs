@@ -158,6 +158,15 @@ public static class Equations
                     $"{Parameter.WithUnit(e)}   {e.Name}: a = {Number(e.Setting)}, full scale {Parameter.Number(e.Maximum!.Value)}"));
         }
 
+        // the board's LEDs (design 6.11): each colour and what it shows
+        var leds = Sorted(doc, ElementKind.Led);
+        var lit = leds.SelectMany(e => BoardSupport.Colours.Where(c => doc.WireAt(e.Name, c) is not null).Select(c => (e, c))).ToList();
+        if (lit.Count > 0)
+        {
+            lines.Add(new Line("LEDs (0 … 1 MU: dark … full)", null));
+            foreach (var (e, c) in lit)
+                lines.Add(new Line($"{e.Name} {c}", Format(Source(e, c))));
+        }
         var probed = doc.Scope.Channels.Select((n, ch) => (n, ch)).Where(c => c.n is not null).ToList();
         if (probed.Count > 0)
         {

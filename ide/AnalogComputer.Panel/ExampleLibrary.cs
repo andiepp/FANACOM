@@ -23,6 +23,7 @@ public static class ExampleLibrary
         new("Bouncing ball (comparator)", BouncingBall),
         new("Heat conduction in a rod", HeatConduction),
         new("Low-pass filter (signal generator)", LowPassFilter),
+        new("Switch, lag and LED (the board's own)", SwitchAndLed),
     ];
 
     /// <summary>A small helper to write patches by hand: places elements on a grid and plugs cords.</summary>
@@ -72,7 +73,7 @@ public static class ExampleLibrary
                 e.Setting = amplitude;
             });
 
-        private string Place(string name, ElementKind kind, double c, double r, Action<PanelElement>? set = null)
+        public string Place(string name, ElementKind kind, double c, double r, Action<PanelElement>? set = null)
         {
             var e = new PanelElement { Name = name, Kind = kind, X = Col(c), Y = Row(r) };
             if (kind == ElementKind.Function)
@@ -387,6 +388,31 @@ public static class ExampleLibrary
         b.Cord("G1", "P1", "in").Cord("P1", "I1", "in1").Cord("I1", "P2", "in").Cord("P2", "I1", "in2")
          .Cord("I1", "S1", "in1")
          .Scope("G1", "S1").Run(2);
+        return b.Doc;
+    }
+
+    /// <summary>The board support package (design 6.11): a switch steps a first-order lag, an RGB LED fades with it.</summary>
+    public static PanelDocument SwitchAndLed()
+    {
+        var b = new Builder("Switch, lag and LED",
+            "The board's own elements: the slide switch SW0 gives a step (off 0, on +1) into a first-order lag, " +
+            "ẋ = a·u − b·x with a = P1 = 0.4 and b = P2 = 0.5 (k0 = 1): τ = 1/b = 2 s, and x settles at a/b = 0.8. " +
+            "I1 gives −x, S1 gives x, S2 = 1 − x.\n" +
+            "SW0 starts on, so every run of REP begins with the step. The RGB LED LD4 shows x in green and 1 − x in red: " +
+            "flip SW0 (click it here, or the switch on the board) " +
+            "and watch the LED fade from red to green while the scope draws x (A) and 1 − x (B).");
+        b.Place("SW0", ElementKind.Switch, 0, 1, e => e.Setting = 1);     // on: every run starts with the step
+        b.Pot("P1", 1, 1, 0.4, "a");
+        b.Int("I1", 2, 1, 1);
+        b.Sum("S1", 3, 1);
+        b.Pot("P2", 2, 2.2, 0.5, "b = 1/τ");
+        b.Ref("R1", 3, 2.4, -1);
+        b.Sum("S2", 4, 2.2);
+        b.Place("LD4", ElementKind.Led, 5, 1.4);
+        b.Cord("SW0", "P1", "in").Cord("P1", "I1", "in1").Cord("I1", "P2", "in").Cord("P2", "I1", "in2")
+         .Cord("I1", "S1", "in1").Cord("R1", "S2", "in1").Cord("S1", "S2", "in2")
+         .Cord("S1", "LD4", "g").Cord("S2", "LD4", "r")
+         .Scope("S1", "S2").Run(8);
         return b.Doc;
     }
 

@@ -80,6 +80,21 @@ public static class HardwareImage
         return q > 32767 ? 65535 : q < -32767 ? 1 : (int)(q + 32768);
     }
 
+    // ---- the board support package (design 6.11): wrapper version 3.1 ----
+    public const uint BoardSupportVersion = 0x00030001;
+    public const int KeyMap = 0xF040;         // + k (SW0, SW1, BTN0..BTN3): [7:0] slot, [8] on, [9] off value -1; read: also [16] the pin
+    public const int LedMap = 0xF050;         // + j (LD4 r, g, b, LD5 r, g, b): [7:0] slot shown, [8] on; read: [31:16] its code
+    public const int Keys = 6;
+    public const int LedColours = 6;
+
+    public static ulong KeyWord(int slot, bool on, bool offNegative) =>
+        (ulong)(uint)(slot & 0xFF) | (on ? 1UL << 8 : 0UL) | (offNegative ? 1UL << 9 : 0UL);
+
+    public static ulong LedWord(int slot, bool on) => (ulong)(uint)(slot & 0xFF) | (on ? 1UL << 8 : 0UL);
+
+    /// <summary>An LED colour's code as the wrapper keeps it from a Q2.30 value: 0 below 0, 65535 from 1 MU.</summary>
+    public static int LedCode(int value) => value < 0 ? 0 : value >= 1 << 30 ? 65535 : value >> 14;
+
     // ---- the stream (design 4.11): wrapper version 3, firmware 1.1 ----
     public const uint StreamVersion = 0x00030000;
     public const uint StreamFirmware = 0x00010001;

@@ -17,6 +17,11 @@ public class ExampleTests
         var (table, error) = PanelCompiler.Build(doc);
         Assert.True(error is null, error);
         var e = new Engine(table!);
+        // the inputs and the board's switches and buttons as SIM sets them
+        foreach (var i in doc.Elements.Where(x => x.Kind == ElementKind.Input))
+            e.SetInput(i.Name, i.Setting);
+        foreach (var (name, value) in BoardSupport.KeyValues(doc))
+            e.SetInput(name, value);
         e.SetMode(Mode.IC);
         e.Step();
         e.SetMode(Mode.OP);

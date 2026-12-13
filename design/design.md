@@ -727,7 +727,7 @@ units, most of it dimmed. D10 makes it a rack the user fills.
   row at the bottom to place into.
 - **Fixed section.** The top row is not the user's: the scope's four channel
   jacks (outputs IO0..IO3 on the board) and the analog inputs A0..A8. The
-  board support package (6.10) adds the board's switches, buttons and LEDs
+  board support package (6.11) adds the board's switches, buttons and LEDs
   there.
 - **Library.** A drawer on the left of the rack view (where the editor has its
   palette) lists the modules, each with its width and how many of its
@@ -806,6 +806,57 @@ initial height. D11 lets the user say so.
   checked on load (maximum > 0, 0 ≤ minimum < maximum).
 - **Example.** The damped mass-spring system names its parameters: k spring
   0 … 100 N/m, d damping 0 … 10 N·s/m, x(0) 0 … 1 m (m = 1 kg).
+### 6.11 The board support package (D10, after release 1.0)
+
+A board brings more than the machine: the Arty Z7-20 has two slide switches,
+four push buttons and two RGB LEDs that FANACOM does not use yet (its four
+green LEDs are the lamps). The board support package (BSP) makes them
+elements of the patch.
+
+- **Elements.** Three new kinds, named as printed on the board:
+
+  | Element | Count | Ports | Value |
+  |---|---|---|---|
+  | Switch SW0, SW1 | 2 | output | +1 MU when on, otherwise the off value |
+  | Button BTN0 … BTN3 | 4 | output | +1 MU while pressed, otherwise the off value |
+  | LED LD4, LD5 | 2 | inputs r, g, b | each colour's brightness follows its input |
+
+  The **off value** is chosen per element: 0 (a step: the switch puts +1 into
+  a sum) or −1 (a control: a comparator's c ≥ 0 tells on from off).
+  An LED's colour is dark at 0 MU and below and full at +1 MU; in between the
+  brightness follows the value (sigma-delta, as the outputs, dimmed to a
+  quarter of the LED's full current: the Arty's RGB LEDs are glaring).
+- **In SIM** a click on a switch toggles it, a button is pressed while the
+  mouse holds it; the LED symbols glow in the colour of their inputs. In the
+  rack they are a fixed field "ARTY Z7" beside the analog inputs: two toggle
+  switches, four push buttons, two LED windows.
+- **On the board** the wrapper reads the pins (two flip-flops for the clock
+  domain, 10 ms debounce for the buttons) and writes the value into the
+  element's slot through the engine's write queue, like an analog input,
+  when it changes and when the map is written. Clicks in the IDE then do
+  nothing; the symbols show the board's pins.
+- **Wrapper maps** (beside 4.10; wrapper version 3.1):
+
+  | Address | Write | Read |
+  |---|---|---|
+  | 0xF040 + k | switch/button k (SW0, SW1, BTN0..BTN3): [7:0] value slot, [8] on, [9] off value −1 (else 0) | as written, [16] the pin |
+  | 0xF050 + j | LED colour j (LD4 r, g, b, LD5 r, g, b): [7:0] the slot it shows, [8] on | as written, [31:16] its code |
+
+- **LEDs and the engine.** The engine gets one more output: its writeback
+  (slot and value, one clock each time a result is written), as it has the
+  comparators' decisions for the pins. The wrapper keeps the value of the
+  slots its LEDs show. Nothing in the engine's computation changes; SIM stays
+  bit-exact. An LED input whose source has no computed slot (a
+  potentiometer, a reference, a switch, an input) gets a ×1 scale element,
+  as a scope channel on a potentiometer does.
+- **Board profile.** The IDE takes the periphery from the board's profile;
+  the Arty Z7-20's is the only one for now (D9's MAX1000 brings its own:
+  eight LEDs, one button). The patch file needs nothing new: the elements are
+  elements like any other.
+- **Checks.** The AXI testbench drives the switch and button pins and checks
+  their slots, and checks an LED's code against its slot. `BoardCheck io`
+  reads the pins (moving a switch is the user's part) and lights the LEDs in
+  turn.
 ## 7. Verification
 
 - **C# engine:** unit tests per element (limits, overload, ordering, modes);
@@ -860,7 +911,7 @@ Each phase is confirmed by the user before the next starts.
 | D7 | Sign convention | classic inverting summers and integrators; non-inverting option | classic only, as on the real machines |
 | D8 | Frame for patches that do not fit 1 µs (4.8) | refuse them; 2 µs for all patches; per patch: 1 µs when the clock estimate fits, else 2 µs | **decided 2026-12-13:** per patch, chosen by the IDE from the clock estimate and shown in the status bar |
 | D9 | A second, low-cost board | none; the MAX1000 (Intel MAX 10 10M08) | **decided by the user 2026-12-13: the MAX1000 as a low-cost entry board**: a smaller machine (about 8 integrators, 16 summers, 2 generators, 2 function tables, one MAC lane, 2 or 5 µs frame), the same number formats (SIM stays bit-exact for it), the same serial protocol done in logic, the IDE following the board's profile; a fit study in Quartus first, its place in the phases still open |
-| D10 | Configurable rack and board support | the rack as now (every module of the machine in a fixed place); an empty 19-inch-style rack filled from a module library | **decided by the user 2026-12-13:** an empty rack filled from a library of modules (single elements and blocks such as 4 potentiometers), a fixed section for the scope's channels and the board's own periphery; **the rack's arrangement is saved with each patch** (a new patch starts from the last rack); a board support package per board (identified by its hello) brings its periphery as rack modules and palette elements (Arty Z7: SW0/SW1, BTN0..3, LD4/LD5, the analog inputs, outputs and comparator pins); placing a symbol the rack has no module for adds one; after phase 6, together with D9's board profile |
+| D10 | Configurable rack and board support | the rack as now (every module of the machine in a fixed place); an empty 19-inch-style rack filled from a module library | **decided by the user 2026-12-13:** an empty rack filled from a library of modules (single elements and blocks such as 4 potentiometers), a fixed section for the scope's channels and the board's own periphery; **the rack's arrangement is saved with each patch** (a new patch starts from the last rack); a board support package per board (identified by its hello) brings its periphery as rack modules and palette elements (Arty Z7: SW0/SW1, BTN0..3, LD4/LD5, the analog inputs, outputs and comparator pins); placing a symbol the rack has no module for adds one; after phase 6, together with D9's board profile. **Rack built 2026-12-13** (IDE 1.1.0, section 6.9); **board support package built 2026-12-13** (IDE 1.2.0, wrapper 0x00030001, section 6.11) |
 | D11 | Named potentiometer parameters | a potentiometer is a coefficient 0..1 | **asked by the user 2026-12-13:** a potentiometer may carry a parameter name and optionally a range in the parameter's own units (and a unit); the dial, the editor and the voltmeter show the parameter's value. **Mapping decided 2026-12-13: full scale**: coefficient = value / maximum, the dial's travel 0..1 covers 0..maximum, the minimum only limits the dial and typed values; nothing changes in the engine (SIM stays bit-exact). **Built 2026-12-13** (IDE 1.1.0, section 6.10) |
 
 ## 11. References

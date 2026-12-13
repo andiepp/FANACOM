@@ -19,8 +19,14 @@ public static class PanelCompiler
     public static Patch ToPatch(PanelDocument doc)
     {
         bool zeroUsed = false;
-        var patch = new Patch { Capacity = doc.Capacity with { Potentiometers = doc.Capacity.Potentiometers + 1 } };
+        // switches and buttons are inputs to the engine (slots the host or the board writes, design 6.11)
+        var cap = doc.Capacity;
+        var patch = new Patch { Capacity = cap with { Potentiometers = cap.Potentiometers + 1, Inputs = cap.Inputs + cap.Switches + cap.Buttons } };
         var probed = new HashSet<string>(doc.Scope.Channels.Where(c => c is not null)!, StringComparer.Ordinal);
+        // an LED shows the value slot of each source: a potentiometer there needs one of its own
+        foreach (var w in doc.Wires)
+            if (doc.Find(w.To) is { Kind: ElementKind.Led })
+                probed.Add(w.From);
 
         string ZeroSource()
         {
@@ -89,7 +95,7 @@ public static class PanelCompiler
                 case ElementKind.Reference:
                     patch.Reference(e.Name, e.Setting < 0 ? -1 : 1);
                     break;
-                case ElementKind.Input:
+                case ElementKind.Input or ElementKind.Switch or ElementKind.Button:
                     patch.Input(e.Name);
                     break;
                 case ElementKind.Generator:

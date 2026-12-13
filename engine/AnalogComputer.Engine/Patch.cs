@@ -1,6 +1,11 @@
 namespace AnalogComputer.Engine;
 
-public enum ElementKind { Integrator, Summer, Potentiometer, Multiplier, Function, Comparator, Reference, Input, Generator }
+/// <summary>
+/// The kinds of element. Switch, Button and Led are the board's own (the board support package, design
+/// 6.11): the panel compiles switches and buttons into inputs (host-written slots) and LEDs into nothing
+/// but a slot for each of their sources, so the engine itself never sees them.
+/// </summary>
+public enum ElementKind { Integrator, Summer, Potentiometer, Multiplier, Function, Comparator, Reference, Input, Generator, Switch, Button, Led }
 
 /// <summary>The waveforms of the signal generator.</summary>
 public enum Waveform { Sine, Ramp, Square }
@@ -79,7 +84,10 @@ public sealed record Capacity(
     int Inputs = 9,
     int Generators = 4,
     int InputsPerAmplifier = 4,
-    int InitialConditionInputs = 2)
+    int InitialConditionInputs = 2,
+    int Switches = 2,
+    int Buttons = 4,
+    int Leds = 2)
 {
     public static Capacity Default { get; } = new();
 }

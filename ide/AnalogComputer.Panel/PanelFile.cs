@@ -50,6 +50,7 @@ public static class PanelFile
         public string? Unit { get; set; }
         public double? Minimum { get; set; }
         public double? Maximum { get; set; }
+        public double? OffValue { get; set; }
     }
 
     public static string Serialize(PanelDocument doc)
@@ -64,7 +65,7 @@ public static class PanelFile
                 Kind = e.Kind,
                 X = e.X,
                 Y = e.Y,
-                Setting = e.Kind is ElementKind.Potentiometer or ElementKind.Reference or ElementKind.Input or ElementKind.Generator ? e.Setting : null,
+                Setting = e.Kind is ElementKind.Potentiometer or ElementKind.Reference or ElementKind.Input or ElementKind.Generator or ElementKind.Switch ? e.Setting : null,
                 TimeScale = e.Kind == ElementKind.Integrator ? e.TimeScale : null,
                 Function = e.Function,
                 Waveform = e.Kind == ElementKind.Generator ? e.Waveform : null,
@@ -74,6 +75,7 @@ public static class PanelFile
                 Unit = Parameter.HasRange(e) ? e.Unit : null,
                 Minimum = Parameter.HasRange(e) ? e.Minimum : null,
                 Maximum = Parameter.HasRange(e) ? e.Maximum : null,
+                OffValue = BoardSupport.IsKey(e.Kind) && e.OffValue < 0 ? -1 : null,
             })],
             Wires = doc.Wires,
             Scope = doc.Scope,
@@ -119,7 +121,10 @@ public static class PanelFile
                 Frequency = e.Frequency ?? 1,
                 Rotation = ((e.Rotation ?? 0) % 360 + 360) % 360 / 90 * 90,
                 Label = e.Label,
+                OffValue = BoardSupport.IsKey(e.Kind) && e.OffValue < 0 ? -1 : 0,
             });
+            if (e.Kind == ElementKind.Switch)
+                doc.Elements[^1].Setting = doc.Elements[^1].Setting > 0 ? 1 : 0;
             if (e.Maximum is not null || e.Minimum is not null)
             {
                 if (e.Kind != ElementKind.Potentiometer)

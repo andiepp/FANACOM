@@ -87,7 +87,7 @@ public sealed class RackSetup
 public static class RackPlan
 {
     /// <summary>Element kinds that live in modules (the analog inputs are in the rack's fixed section).</summary>
-    public static bool Modular(ElementKind kind) => kind != ElementKind.Input;
+    public static bool Modular(ElementKind kind) => kind != ElementKind.Input && !BoardSupport.IsBoard(kind);
 
     /// <summary>The order of the classic fields (design 6.8), used for a rack made for a patch.</summary>
     private static readonly ElementKind[] FieldOrder =

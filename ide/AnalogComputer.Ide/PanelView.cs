@@ -216,7 +216,8 @@ public sealed class PanelView : FrameworkElement
         foreach (var e in document.Elements)
         {
             var weights = document.Wires.Where(w => w.To == e.Name).ToDictionary(w => w.Port, w => w.Weight);
-            painter.Draw(dc, e, weights, e.Name == Selected, document.Run.TimeScale);
+            var sources = e.Kind == ElementKind.Led ? document.Wires.Where(w => w.To == e.Name).ToDictionary(w => w.Port, w => w.From) : null;
+            painter.Draw(dc, e, weights, e.Name == Selected, document.Run.TimeScale, n => ValueOf(n), sources);
             DrawState(dc, painter, e, channelOf);
             if (e.Name == HighlightElement)
             {
@@ -481,7 +482,7 @@ public sealed class PanelView : FrameworkElement
     // ---- hit testing --------------------------------------------------------------------------
 
     private string? HitOutput(Point p) =>
-        document.Elements.LastOrDefault(e => (SymbolShape.OutputOf(e) - p).Length <= 7)?.Name;
+        document.Elements.LastOrDefault(e => e.Type.HasOutput && (SymbolShape.OutputOf(e) - p).Length <= 7)?.Name;
 
     private (string Element, string Port)? HitInput(Point p)
     {
@@ -586,6 +587,8 @@ public sealed class PanelView : FrameworkElement
         }
         else if (HitElement(p) is { } element)
         {
+            if (element.Kind == ElementKind.Button)
+                Press(element, true);     // pressed while the mouse holds it
             Select(element.Name, null);
             drag = DragKind.Move;
             dragElement = element.Name;
@@ -694,10 +697,15 @@ public sealed class PanelView : FrameworkElement
             case DragKind.Move when dragMoved:
                 Changed?.Invoke();
                 break;
+            case DragKind.Move when dragElement is not null && document.Find(dragElement) is { Kind: ElementKind.Switch } sw:
+                Toggle(sw);               // a click on a switch flips it
+                break;
             case DragKind.Segment:
                 FinishSegment();
                 break;
         }
+        if (pressed is not null && document.Find(pressed) is { } btn)
+            Press(btn, false);
         drag = DragKind.None;
         cordFrom = null;
         cordTo = null;
@@ -998,8 +1006,52 @@ public sealed class PanelView : FrameworkElement
         return m;
     }
 
+    // ---- the board support package (design 6.11) ----------------------------------------------------
+
+    /// <summary>On a board with the package the switches and buttons are the board's own: clicks only say so.</summary>
+    public bool BoardKeys { get; set; }
+
+    /// <summary>A button pressed or released: the value changes, the patch does not (no undo step).</summary>
+    public event Action? Pushed;
+
+    private string? pressed;
+
+    /// <summary>Flips a switch, one undo step (a click, the rack, the self-test).</summary>
+    public void Toggle(PanelElement sw)
+    {
+        if (BoardKeys)
+        {
+            Message?.Invoke($"{sw.Name} is the board's switch: move it on the board");
+            return;
+        }
+        Change(() => sw.Setting = sw.Setting > 0 ? 0 : 1);
+        Message?.Invoke($"{sw.Name} {(sw.Setting > 0 ? "on: +1" : $"off: {BoardSupport.KeyValue(sw):+0;−0;0}")}");
+    }
+
+    /// <summary>Presses or releases a button (the mouse, the rack, the self-test).</summary>
+    public void Press(PanelElement button, bool down)
+    {
+        pressed = down ? button.Name : null;
+        if (BoardKeys)
+        {
+            if (down)
+                Message?.Invoke($"{button.Name} is the board's button: press it on the board");
+            return;
+        }
+        if ((button.Setting > 0) == down)
+            return;
+        button.Setting = down ? 1 : 0;
+        Pushed?.Invoke();
+        InvalidateVisual();
+    }
+
     public void SetChannel(string source, int channel)
     {
+        if (document.Find(source) is { } s && !s.Type.HasOutput)
+        {
+            Message?.Invoke($"{source} is an LED: it has no output for the scope");
+            return;
+        }
         Change(() =>
         {
             var chs = document.Scope.Channels;
@@ -1018,9 +1070,20 @@ public sealed class PanelView : FrameworkElement
         var menu = new ContextMenu();
         menu.Items.Add(new MenuItem { Header = $"{el.Name}  {el.Type.Title}", IsEnabled = false, FontWeight = FontWeights.SemiBold });
         menu.Items.Add(new Separator());
-        menu.Items.Add(ChannelMenu(el.Name));
+        if (el.Type.HasOutput)
+            menu.Items.Add(ChannelMenu(el.Name));
         switch (el.Kind)
         {
+            case ElementKind.Switch or ElementKind.Button:
+            {
+                var off = new MenuItem { Header = "_Off value" };
+                off.Items.Add(Item("0 (a step)", () => Change(() => el.OffValue = 0), el.OffValue >= 0));
+                off.Items.Add(Item("−1 (a control)", () => Change(() => el.OffValue = -1), el.OffValue < 0));
+                menu.Items.Add(off);
+                if (el.Kind == ElementKind.Switch)
+                    menu.Items.Add(Item(el.Setting > 0 ? "Switch o_ff" : "Switch o_n", () => Toggle(el)));
+                break;
+            }
             case ElementKind.Integrator:
             {
                 var k = new MenuItem { Header = "Time scale k0" };

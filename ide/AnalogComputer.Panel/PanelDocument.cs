@@ -23,8 +23,16 @@ public sealed record ElementType(ElementKind Kind, string Prefix, string Title, 
     public static ElementType Input { get; } = new(ElementKind.Input, "A", "Analog input", 0, []);
     public static ElementType Generator { get; } = new(ElementKind.Generator, "G", "Signal generator", 1, []);
 
+    // the board support package (design 6.11), named as printed on the board
+    public static ElementType Switch { get; } = new(ElementKind.Switch, "SW", "Switch", 0, []);
+    public static ElementType Button { get; } = new(ElementKind.Button, "BTN", "Button", 0, []);
+    public static ElementType Led { get; } = new(ElementKind.Led, "LD", "LED", 4, [new("r", false), new("g", false), new("b", false)]);
+
     public static IReadOnlyList<ElementType> All { get; } =
-        [Integrator, Summer, Potentiometer, Multiplier, Function, Comparator, Reference, Input, Generator];
+        [Integrator, Summer, Potentiometer, Multiplier, Function, Comparator, Reference, Input, Generator, Switch, Button, Led];
+
+    /// <summary>Every element has an output but the LEDs.</summary>
+    public bool HasOutput => Kind != ElementKind.Led;
 
     public static ElementType Of(ElementKind kind) => All.First(t => t.Kind == kind);
 
@@ -39,6 +47,9 @@ public sealed record ElementType(ElementKind Kind, string Prefix, string Title, 
         ElementKind.Comparator => c.Comparators,
         ElementKind.Input => c.Inputs,
         ElementKind.Generator => c.Generators,
+        ElementKind.Switch => c.Switches,
+        ElementKind.Button => c.Buttons,
+        ElementKind.Led => c.Leds,
         _ => int.MaxValue,
     };
 
@@ -77,6 +88,9 @@ public sealed class PanelElement
 
     /// <summary>A name the user gives a potentiometer (k spring, d damping), shown beside it.</summary>
     public string? Label { get; set; }
+
+    /// <summary>A switch's or button's value when off or released: 0 (a step) or −1 (a control).</summary>
+    public double OffValue { get; set; }
 
     /// <summary>A potentiometer as a parameter (design 6.10): its unit, and its range at full scale (a = value / maximum).</summary>
     public string? Unit { get; set; }
@@ -221,7 +235,8 @@ public sealed class PanelDocument
     public Wire Connect(string from, string to, string port, int weight = 1)
     {
         var target = this[to];
-        _ = this[from];
+        if (!this[from].Type.HasOutput)
+            throw new PatchException($"{from} is an LED: it has no output");
         var p = target.Type.Ports[target.Type.PortIndex(port)];
         if (!p.Weighted)
             weight = 1;

@@ -22,12 +22,21 @@
 //                                   read:  [12:0] samples in the FIFO, [31:16] samples lost (FIFO full)
 //   0xF031      stream sample       read:  low word A [15:0], B [31:16] (takes the sample out of the FIFO),
 //                                          then high word C, D
+//   0xF040 + k  switch/button k     write: [7:0] value slot, [8] on, [9] off value -1 (else 0)
+//               (SW0, SW1, BTN0..3) read:  [9:0] as written, [16] the pin (debounced)
+//   0xF050 + j  LED colour j        write: [7:0] the value slot it shows, [8] on
+//               (LD4 r g b, LD5)    read:  [8:0] as written, [31:16] its code (0..65535 for 0..1 MU)
 //
 // An input that is on writes every result into its value slot through the engine's queue, so it lands
 // between two frames: Q2.30 = clamp(result - zero code, +-40960) << 15, that is +-1 MU for the whole
 // range (A0..A5: 0..3.3 V at the pin, 1.65 V = 0). The DAC outputs follow the capture's channels A..D,
 // read after every frame, in any mode: first-order sigma-delta at 25 MHz, for an RC low-pass at the pin.
-// A comparator pin shows whether that comparator's control was >= 0 in its last frame. The stream takes
+// A comparator pin shows whether that comparator's control was >= 0 in its last frame. The board's
+// switches and buttons (design 6.11), debounced, write +1 MU (on, pressed) or their off value into their
+// slots through the queue, as the inputs do: when they change, when their map is written and every 1.3 ms.
+// An LED colour keeps the last value written into its slot (results and host writes alike) and shines
+// with it, dark at 0 MU and below, full at +1 MU, through a sigma-delta at a quarter of the full current.
+// The stream takes
 // the same four channels after every decimation-th OP frame, 16 bits each (value >> 16), into a FIFO of
 // 2,048 samples that the ARM empties.
 //
@@ -37,7 +46,9 @@
 `timescale 1ns / 1ps
 
 module fanacom_top #(
-    parameter integer CLK_HZ = 200000000
+    parameter integer CLK_HZ = 200000000,
+    parameter integer DEBOUNCE = 2000000,   // clocks a switch or button must hold still: 10 ms
+    parameter integer REFRESH_BITS = 18     // the switches and buttons are written again every 2^18 clocks
 ) (
     (* X_INTERFACE_INFO = "xilinx.com:signal:clock:1.0 s_axi_aclk CLK" *)
     (* X_INTERFACE_PARAMETER = "ASSOCIATED_BUSIF s_axi, ASSOCIATED_RESET s_axi_aresetn" *)
@@ -68,9 +79,12 @@ module fanacom_top #(
     input  wire [8:0]  an_p,             // XADC inputs A0..A8
     input  wire [8:0]  an_n,
     output reg  [3:0]  dac = 4'd0,       // sigma-delta outputs A..D (shield IO0..IO3)
-    output reg  [3:0]  cmp = 4'd0        // comparator pins (shield IO4..IO7)
+    output reg  [3:0]  cmp = 4'd0,       // comparator pins (shield IO4..IO7)
+    input  wire [1:0]  sw,               // the board support package (design 6.11): SW0, SW1
+    input  wire [3:0]  btn,              // BTN0..BTN3
+    output reg  [5:0]  rgb = 6'd0        // LD4 r, g, b, LD5 r, g, b
 );
-    localparam [31:0] ID = 32'h46414E41, VERSION = 32'h00030000;
+    localparam [31:0] ID = 32'h46414E41, VERSION = 32'h00030001;
 
     wire clk = s_axi_aclk;
     reg  soft_rst = 1'b0;
@@ -91,6 +105,7 @@ module fanacom_top #(
     reg         iw_valid = 1'b0;          // a write from an analog input (when the bus has none)
     reg  [7:0]  iw_slot = 8'd0;
     reg  [31:0] iw_data = 32'd0;
+    reg         iw_key = 1'b0;            // the waiting write is a switch's or button's
     wire        wr_valid = ax_valid || iw_valid;
     wire [15:0] wr_addr = ax_valid ? ax_addr : {8'h00, iw_slot};
     wire [63:0] wr_data = ax_valid ? ax_data : {32'd0, iw_data};
@@ -105,6 +120,9 @@ module fanacom_top #(
     wire        cmp_v, cmp_dec;
     wire [7:0]  cmp_slot;
     wire        chan_v, chan_op;
+    wire        slot_we;
+    wire [7:0]  slot_addr;
+    wire [31:0] slot_val;
 
     ac_engine engine (
         .clk(clk), .rst(rst),
@@ -112,7 +130,8 @@ module fanacom_top #(
         .rd_en(rd_en), .rd_addr(rd_addr), .rd_valid(rd_valid), .rd_data(rd_data),
         .idle(idle), .frame_done(frame_done), .mode_o(mode), .ovl_o(ovl),
         .chan_o(chan), .chan_v_o(chan_v), .chan_op_o(chan_op),
-        .cmp_v_o(cmp_v), .cmp_slot_o(cmp_slot), .cmp_dec_o(cmp_dec));
+        .cmp_v_o(cmp_v), .cmp_slot_o(cmp_slot), .cmp_dec_o(cmp_dec),
+        .slot_we_o(slot_we), .slot_addr_o(slot_addr), .slot_val_o(slot_val));
 
     always @(posedge clk)
         led <= {ovl, mode == 2'd2, mode == 2'd1, mode == 2'd0};
@@ -126,6 +145,12 @@ module fanacom_top #(
     reg  [7:0]  pin_slot [0:3];
     reg  [3:0]  pin_on = 4'd0;
     reg  [15:0] dac_code [0:3];
+    reg  [7:0]  key_slot [0:5];
+    reg  [5:0]  key_on = 6'd0, key_neg = 6'd0;
+    reg  [5:0]  key_state = 6'd0;          // debounced pins
+    reg  [7:0]  led_slot [0:5];
+    reg  [5:0]  led_on = 6'd0;
+    reg  [15:0] led_code [0:5];
     reg         io_we = 1'b0;             // a bus write to 0xF0xx
     reg  [7:0]  io_a = 8'd0;
     reg  [31:0] io_d = 32'd0;
@@ -181,9 +206,24 @@ module fanacom_top #(
             pin_slot[io_a[1:0]] <= io_d[7:0];
             pin_on[io_a[1:0]]   <= io_d[8];
         end
+        if (io_we && io_a[7:3] == 5'b01000 && io_a[2:0] <= 3'd5) begin
+            key_slot[io_a[2:0]] <= io_d[7:0];
+            key_on[io_a[2:0]]   <= io_d[8];
+            key_neg[io_a[2:0]]  <= io_d[9];
+        end
+        if (io_we && io_a[7:3] == 5'b01010 && io_a[2:0] <= 3'd5) begin
+            led_slot[io_a[2:0]] <= io_d[7:0];
+            led_on[io_a[2:0]]   <= io_d[8];
+        end
         if (rst) begin
             in_on  <= 9'd0;
             pin_on <= 4'd0;
+            key_on <= 6'd0;  key_neg <= 6'd0;
+            led_on <= 6'd0;
+            for (i = 0; i < 6; i = i + 1) begin
+                key_slot[i] <= 8'd0;
+                led_slot[i] <= 8'd0;
+            end
             for (i = 0; i <= 8; i = i + 1) begin
                 in_slot[i] <= 8'd0;
                 in_zero[i] <= 16'h8000;
@@ -213,6 +253,10 @@ module fanacom_top #(
             io_r = {16'd0, dac_code[ra[1:0]]};
         else if (ra == 8'h30)
             io_r = st_status;
+        else if (ra[7:3] == 5'b01000 && ra[2:0] <= 3'd5)
+            io_r = {15'd0, key_state[ra[2:0]], 6'd0, key_neg[ra[2:0]], key_on[ra[2:0]], key_slot[ra[2:0]]};
+        else if (ra[7:3] == 5'b01010 && ra[2:0] <= 3'd5)
+            io_r = {led_code[ra[2:0]], 7'd0, led_on[ra[2:0]], led_slot[ra[2:0]]};
     end
     always @(posedge clk) begin
         s_axi_arready <= 1'b0;
@@ -266,6 +310,44 @@ module fanacom_top #(
         end
     end
 
+    // ---- switches and buttons (design 6.11): synchronised, debounced, written into their slots --------
+    reg  [5:0]  ks1 = 6'd0, ks2 = 6'd0;
+    reg  [20:0] kcnt [0:5];
+    reg  [5:0]  key_pend = 6'd0;          // a write is due
+    reg  [REFRESH_BITS-1:0] kref = 0;
+    reg         key_ack = 1'b0;           // the write of key_ack_k went out
+    reg  [2:0]  key_ack_k = 3'd0;
+    wire [5:0]  key_due = key_pend & key_on;
+    wire        key_go = |key_due;
+    wire [2:0]  key_k = key_due[0] ? 3'd0 : key_due[1] ? 3'd1 : key_due[2] ? 3'd2 :
+                        key_due[3] ? 3'd3 : key_due[4] ? 3'd4 : 3'd5;
+    reg  [5:0]  key_set;
+    integer q;
+    always @(posedge clk) begin
+        ks1 <= {btn, sw};
+        ks2 <= ks1;
+        kref <= kref + 1'b1;
+        key_set = (kref == 0) ? key_on : 6'd0;
+        for (q = 0; q < 6; q = q + 1) begin
+            if (ks2[q] == key_state[q])
+                kcnt[q] <= 21'd0;
+            else if (kcnt[q] == DEBOUNCE - 1) begin
+                kcnt[q] <= 21'd0;
+                key_state[q] <= ks2[q];
+                key_set[q] = 1'b1;
+            end else
+                kcnt[q] <= kcnt[q] + 21'd1;
+            if (io_we && io_a == 8'h40 + q)
+                key_set[q] = 1'b1;
+        end
+        key_pend <= (key_pend & ~((key_ack ? 6'd1 : 6'd0) << key_ack_k)) | key_set;
+        if (rst) begin
+            key_pend <= 6'd0;
+            key_state <= 6'd0;
+            for (q = 0; q < 6; q = q + 1) kcnt[q] <= 21'd0;
+        end
+    end
+
     // ---- analog inputs: XADC results into value slots ---------------------------------------------
     wire        s_valid;
     wire [3:0]  s_input;
@@ -289,14 +371,24 @@ module fanacom_top #(
         p2_v <= p1_v;
         p2_slot <= p1_slot;
         p2_c <= (p1_d > 18'sd40960) ? 17'sd40960 : (p1_d < -18'sd40960) ? -17'sd40960 : p1_d[16:0];
-        if (p2_v) begin                       // the latest result wins a write still waiting
-            iw_valid <= 1'b1;
+        key_ack <= 1'b0;
+        if (p2_v && !(iw_valid && iw_key)) begin    // the latest result wins a write still waiting
+            iw_valid <= 1'b1;                       // (but not a switch's: the input's next one comes soon)
+            iw_key   <= 1'b0;
             iw_slot  <= p2_slot;
             iw_data  <= {p2_c[16:0], 15'd0};
         end else if (iw_valid && !ax_valid && wr_ready)
             iw_valid <= 1'b0;
+        else if (!iw_valid && key_go) begin          // a switch or button, when no input result waits
+            iw_valid  <= 1'b1;
+            iw_key    <= 1'b1;
+            iw_slot   <= key_slot[key_k];
+            iw_data   <= key_state[key_k] ? 32'h40000000 : key_neg[key_k] ? 32'hC0000000 : 32'd0;
+            key_ack   <= 1'b1;
+            key_ack_k <= key_k;
+        end
         if (rst) begin
-            p1_v <= 1'b0;  p2_v <= 1'b0;  iw_valid <= 1'b0;
+            p1_v <= 1'b0;  p2_v <= 1'b0;  iw_valid <= 1'b0;  iw_key <= 1'b0;  key_ack <= 1'b0;
             for (j = 0; j <= 8; j = j + 1) begin
                 in_raw[j] <= 16'd0;
                 in_count[j] <= 16'd0;
@@ -327,6 +419,30 @@ module fanacom_top #(
         if (rst) begin
             dac <= 4'd0;
             for (c = 0; c < 4; c = c + 1) acc[c] <= 17'd0;
+        end
+    end
+
+    // ---- LEDs (design 6.11): each colour keeps its slot's last value and shines with it --------------
+    reg         l_we = 1'b0;
+    reg  [7:0]  l_addr = 8'd0;
+    reg  [31:0] l_val = 32'd0;
+    reg  [16:0] lacc [0:5];
+    integer m;
+    always @(posedge clk) begin
+        l_we <= slot_we;  l_addr <= slot_addr;  l_val <= slot_val;
+        for (m = 0; m < 6; m = m + 1) begin
+            if (l_we && led_on[m] && l_addr == led_slot[m])     // Q2.30: dark below 0, full from +1 MU
+                led_code[m] <= l_val[31] ? 16'd0 : l_val[30] ? 16'hFFFF : l_val[29:14];
+            if (io_we && io_a == 8'h50 + m)
+                led_code[m] <= 16'd0;
+            if (ce == 3'd0) begin                                // a quarter of the current at full
+                lacc[m] <= {1'b0, lacc[m][15:0]} + {3'b000, led_code[m][15:2]};
+                rgb[m]  <= led_on[m] && ({1'b0, lacc[m][15:0]} + {3'b000, led_code[m][15:2]} > 17'h0FFFF);
+            end
+        end
+        if (rst) begin
+            rgb <= 6'd0;
+            for (m = 0; m < 6; m = m + 1) begin lacc[m] <= 17'd0; led_code[m] <= 16'd0; end
         end
     end
 

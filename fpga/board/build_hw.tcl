@@ -69,7 +69,10 @@ create_bd_port -dir I -from 8 -to 0 an_p
 create_bd_port -dir I -from 8 -to 0 an_n
 create_bd_port -dir O -from 3 -to 0 dac
 create_bd_port -dir O -from 3 -to 0 cmp
-foreach p {an_p an_n dac cmp} { connect_bd_net [get_bd_ports $p] [get_bd_pins fanacom/$p] }
+create_bd_port -dir I -from 1 -to 0 sw
+create_bd_port -dir I -from 3 -to 0 btn
+create_bd_port -dir O -from 5 -to 0 rgb
+foreach p {an_p an_n dac cmp sw btn rgb} { connect_bd_net [get_bd_ports $p] [get_bd_pins fanacom/$p] }
 
 validate_bd_design
 save_bd_design

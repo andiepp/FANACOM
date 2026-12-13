@@ -26,6 +26,9 @@ public sealed record SymbolShape(Size Size, Point Output, (Point At, Entry Entry
         ElementKind.Reference => new(new(50, 30), new(50, 15), []),
         ElementKind.Input => new(new(56, 30), new(56, 15), []),
         ElementKind.Generator => new(new(70, 56), new(70, 28), []),
+        // the board support package (design 6.11); an LED has no output (its point is never used)
+        ElementKind.Switch or ElementKind.Button => new(new(60, 30), new(60, 18), []),
+        ElementKind.Led => new(new(56, 56), new(56, 28), [(new(0, 14), Entry.Left), (new(0, 28), Entry.Left), (new(0, 42), Entry.Left)]),
         _ => throw new ArgumentOutOfRangeException(nameof(kind)),
     };
 
@@ -187,7 +190,8 @@ public sealed class SymbolPainter(PanelPalette palette, double pixelsPerDip)
     }
 
     /// <summary>The symbol, its name, its jacks, the weights of plugged inputs.</summary>
-    public void Draw(DrawingContext dc, PanelElement e, IReadOnlyDictionary<string, int> weights, bool selected, int globalScale = 1)
+    public void Draw(DrawingContext dc, PanelElement e, IReadOnlyDictionary<string, int> weights, bool selected, int globalScale = 1,
+        Func<string, double?>? valueOf = null, IReadOnlyDictionary<string, string>? sources = null)
     {
         var s = SymbolShape.Of(e.Kind);
         var m = SymbolShape.Transform(e);
@@ -214,9 +218,12 @@ public sealed class SymbolPainter(PanelPalette palette, double pixelsPerDip)
             dc.DrawEllipse(palette.Fill, thin, at, 2.6, 2.6);
         }
         // output stub and jack
-        var outStart = new Point(s.Output.X - OutputStub(e.Kind), s.Output.Y);
-        dc.DrawLine(thin, outStart, s.Output);
-        dc.DrawEllipse(palette.Ink, null, s.Output, 3, 3);
+        if (e.Type.HasOutput)
+        {
+            var outStart = new Point(s.Output.X - OutputStub(e.Kind), s.Output.Y);
+            dc.DrawLine(thin, outStart, s.Output);
+            dc.DrawEllipse(palette.Ink, null, s.Output, 3, 3);
+        }
 
         switch (e.Kind)
         {
@@ -296,6 +303,48 @@ public sealed class SymbolPainter(PanelPalette palette, double pixelsPerDip)
                 T("A " + e.Setting.ToString("0.000", CultureInfo.InvariantCulture), 10, palette.Faint, new Point(35, 54), 0.5, isMono: true);
                 break;
             }
+            case ElementKind.Switch:
+            {
+                // a lever between two contacts: closed when on
+                bool on = KeyOn(e, valueOf);
+                dc.DrawEllipse(palette.Fill, pen, new Point(10, 18), 3.2, 3.2);
+                dc.DrawEllipse(palette.Fill, pen, new Point(38, 18), 3.2, 3.2);
+                dc.DrawLine(Make(selected ? palette.Selection : palette.Ink, 2.2), new Point(12, 17), on ? new Point(37, 15) : new Point(33, 4));
+                T(on ? "+1" : OffText(e), 9.5, palette.Faint, new Point(44, 22), isMono: true);
+                break;
+            }
+            case ElementKind.Button:
+            {
+                // a push button: the bar comes down onto the contacts while it is pressed
+                bool on = KeyOn(e, valueOf);
+                double bar = on ? 15 : 8;
+                dc.DrawEllipse(palette.Fill, pen, new Point(10, 18), 3.2, 3.2);
+                dc.DrawEllipse(palette.Fill, pen, new Point(38, 18), 3.2, 3.2);
+                dc.DrawLine(Make(selected ? palette.Selection : palette.Ink, 2.2), new Point(8, bar), new Point(40, bar));
+                dc.DrawLine(thin, new Point(24, bar), new Point(24, bar - 6));
+                dc.DrawLine(thin, new Point(19, bar - 6), new Point(29, bar - 6));
+                T(on ? "+1" : OffText(e), 9.5, palette.Faint, new Point(44, 22), isMono: true);
+                break;
+            }
+            case ElementKind.Led:
+            {
+                // the colours mixed as the LED shows them, over a dark lens
+                double C(string colour) => sources is not null && sources.TryGetValue(colour, out var src) && valueOf?.Invoke(src) is { } v
+                    ? Math.Clamp(v, 0, 1) : 0;
+                double cr = C("r"), cg = C("g"), cb = C("b");
+                var centre = new Point(34, 28);
+                dc.DrawEllipse(new SolidColorBrush(Color.FromRgb(40, 40, 44)), pen, centre, 15, 15);
+                if (cr + cg + cb > 0.004)
+                {
+                    double peak = Math.Max(cr, Math.Max(cg, cb));
+                    var glow = Color.FromArgb((byte)(255 * Math.Min(1, 0.35 + peak)), (byte)(255 * cr / peak), (byte)(255 * cg / peak), (byte)(255 * cb / peak));
+                    var brush = new RadialGradientBrush(glow, Color.FromArgb(0, glow.R, glow.G, glow.B)) { RadiusX = 0.5 + 0.4 * peak, RadiusY = 0.5 + 0.4 * peak };
+                    dc.DrawEllipse(brush, null, centre, 15 + 6 * peak, 15 + 6 * peak);
+                }
+                foreach (var (c, y) in new[] { ("r", 14.0), ("g", 28.0), ("b", 42.0) })
+                    T(c, 9, palette.Faint, new Point(9, y - 13));
+                break;
+            }
             case ElementKind.Input:
                 dc.DrawEllipse(palette.Fill, pen, new Point(15, 15), 11, 11);
                 dc.DrawEllipse(palette.Ink, null, new Point(15, 15), 3.5, 3.5);
@@ -347,6 +396,12 @@ public sealed class SymbolPainter(PanelPalette palette, double pixelsPerDip)
         _ => f.ToString("0.000", CultureInfo.InvariantCulture) + " Hz",
     };
 
+    /// <summary>A switch or button is on: the machine's value when there is one (the board's pins), else its setting.</summary>
+    private static bool KeyOn(PanelElement e, Func<string, double?>? valueOf) =>
+        valueOf?.Invoke(e.Name) is { } v ? v > 0.5 : e.Setting > 0;
+
+    private static string OffText(PanelElement e) => e.OffValue < 0 ? "−1" : "0";
+
     private static double InputEndTop(ElementKind kind) => kind == ElementKind.Integrator ? 18 : 6;
 
     private static double OutputStub(ElementKind kind) => kind switch
@@ -358,6 +413,7 @@ public sealed class SymbolPainter(PanelPalette palette, double pixelsPerDip)
         ElementKind.Comparator => 24,
         ElementKind.Reference => 22,
         ElementKind.Input => 30,
+        ElementKind.Switch or ElementKind.Button => 19,
         _ => 10,
     };
 

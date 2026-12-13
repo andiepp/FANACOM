@@ -49,6 +49,7 @@ public partial class MainWindow : Window
         Panel.Overlay = Overlay;
         Panel.Changing += PushUndo;
         Panel.Changed += OnChanged;
+        Panel.Pushed += OnPushed;
         Panel.Message += m => MessageText.Text = m;
         Panel.Probe += n => hoverName = n;
         Panel.SelectionChanged += () =>
@@ -226,6 +227,14 @@ public partial class MainWindow : Window
             foreach (var s in keep)
                 undo.Push(s);
         }
+    }
+
+    /// <summary>A button pressed or released (design 6.11): the machine takes it, the patch is unchanged.</summary>
+    private void OnPushed()
+    {
+        Each(m => m.Apply(doc));
+        Rack.Rebuild();
+        Panel.InvalidateVisual();
     }
 
     private void OnChanged()
@@ -459,6 +468,9 @@ public partial class MainWindow : Window
         Add(ElementType.Reference, -1, "Reference −1");
         Add(ElementType.Input, 0, "Analog input");
         Add(ElementType.Generator, 0, "Signal generator");
+        Add(ElementType.Switch, 0, "Switch");
+        Add(ElementType.Button, 0, "Button");
+        Add(ElementType.Led, 0, "RGB LED");
         // a new reference takes the sign of the palette button it came from
         Panel.Placed = e =>
         {
@@ -557,6 +569,7 @@ public partial class MainWindow : Window
             lost.Dispose();
             boardFault = $"{lost.Name}: {lost.Fault} – back to SIM";
         }
+        Panel.BoardKeys = board?.BoardSupport == true;      // the board's switches and buttons are its own
         var s = Machine.Latest;
         Panel.Snapshot = s;
         Rack.Snapshot = s;
@@ -609,6 +622,7 @@ public partial class MainWindow : Window
                   ? "\nAnalog inputs A0..A8 from the board's analog pins (A0..A5: 1.65 V = 0, 0..3.3 V = -1..+1)," +
                     "\nscope channels A..D as voltages on IO0..IO3 (1.65 V = 0, 1.32 V per unit), comparators C1..C4 on IO4..IO7"
                   : "") +
+              (board.BoardSupport ? "\nthe board's switches SW0, SW1, buttons BTN0..BTN3 and RGB LEDs LD4, LD5" : "") +
               (board.Streaming ? $"\nscope: the stream, {board.StreamSamples:N0} samples, {board.StreamLost:N0} lost" : "")
             : s.Speed >= 0.98 ? null : "the PC is too slow for real time";
         TimeText.Text = string.Create(CultureInfo.InvariantCulture, $"t = {s.RunTime:0.000} s");
@@ -1005,6 +1019,17 @@ public partial class MainWindow : Window
                 "that advances every frame (frequency steps of 3.6 nHz, up to 50 kHz). Mouse wheel: frequency ±1 %, Shift ±0.1 %; " +
                 "double click to type it (\"440\", \"2.5k\"). Right click: waveform and amplitude. The phase starts at 0 in IC, " +
                 "so every run of REP starts the same way; HOLD stops it.",
+            ElementKind.Switch =>
+                "+1 when on, otherwise its off value (0 or −1)\n\nOne of the board's slide switches (SW0, SW1). In SIM a click " +
+                "flips it; on the board the switch itself decides (debounced, 10 ms). Off value 0 makes it a step into a sum; " +
+                "−1 makes it a control for a comparator's c (c ≥ 0 when on). Right click: off value.",
+            ElementKind.Button =>
+                "+1 while pressed, otherwise its off value (0 or −1)\n\nOne of the board's push buttons (BTN0 … BTN3). In SIM it is " +
+                "pressed while the mouse holds it; on the board the button itself (debounced, 10 ms). Right click: off value.",
+            ElementKind.Led =>
+                "r, g, b: 0 … 1 MU from dark to full\n\nOne of the board's RGB LEDs (LD4, LD5). Each colour shines with the value " +
+                "at its input (below 0: dark). In SIM the symbol and the rack glow in the mixed colour; on the board the LED " +
+                "itself, at a quarter of its full current. It has no output.",
             _ => el.Type.Title,
         };
         MessageBox.Show(this, text, $"{el.Name}  {el.Type.Title}", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -1385,6 +1410,46 @@ public partial class MainWindow : Window
             sim.RunFor(0.01);
             Check(sim.Error is null, $"parameter patch runs: {sim.Error}");
             addressName = null;
+        }
+        // the board support package (design 6.11): switches, buttons, RGB LEDs
+        Load(ExampleLibrary.SwitchAndLed(), null, start: true);
+        {
+            double? Now(string name) { sim.RunFor(0.05); Refresh(); return Panel.ValueOf(name); }
+            var sw = doc["SW0"];
+            int before = undo.Count;
+            Check(sim.Error is null && Now("SW0") == 1, $"board: SW0 on in SIM ({Panel.ValueOf("SW0")})");
+            Panel.Toggle(sw);
+            Check(sw.Setting == 0 && Now("SW0") == 0, $"board: SW0 flipped off ({Panel.ValueOf("SW0")})");
+            PushUndo();
+            sw.OffValue = -1;
+            OnChanged();
+            Check(Now("SW0") == -1, $"board: off value −1 ({Panel.ValueOf("SW0")})");
+            Panel.PlaceAt(ElementType.Button, new Point(60, 420));
+            var btn = doc.Find("BTN0");
+            Check(btn is not null, "board: a button placed");
+            int placed = undo.Count;
+            Panel.Press(btn!, true);
+            Check(btn!.Setting == 1 && Now("BTN0") == 1 && undo.Count == placed, $"board: BTN0 pressed, no undo step ({Panel.ValueOf("BTN0")})");
+            Panel.Press(btn, false);
+            Check(btn.Setting == 0 && Now("BTN0") == 0, "board: BTN0 released");
+            var channels = doc.Scope.Channels.ToArray();
+            Panel.SetChannel("LD4", 2);
+            Check(doc.Scope.Channels.SequenceEqual(channels), "board: an LED has no output for the scope");
+            Check(!Panel.ElementMenu(doc["LD4"]).Items.OfType<MenuItem>().Any(m => (m.Header as string ?? "").Contains("Scope", StringComparison.Ordinal)),
+                  "board: no scope menu on an LED");
+            Check(EquationsBox.Text.Contains("LD4 g", StringComparison.Ordinal), "board: the LED in the equations");
+            // the rack: the board's field, LED jacks inputs only, a click on SW1 brings it on, switched on
+            SetView(rack: true);
+            Check(Rack.Layout.Fields.Any(f => f.Title == BoardSupport.BoardName) && Rack.Layout.Input("LD5", "b") is not null
+                  && Rack.Layout.Jacks.All(j => !(j.Element == "LD4" && j.Kind == JackKind.Output)), "board: the ARTY Z7 field on the rack");
+            Rack.Down(RackLayout.KeyArea(Rack.Layout.Slot("SW1")!).TopLeft + new Vector(20, 30), 1);
+            Rack.Up(new Point(2, 2));
+            Check(doc.Find("SW1") is { Setting: 1 } && Now("SW1") == 1, "board: SW1 switched on from the rack");
+            SetView(rack: false);
+            Check(undo.Count == before + 4, $"board: one undo step each ({undo.Count - before})");
+            for (int i = 0; i < 4; i++)
+                Undo_Click(this, new RoutedEventArgs());
+            Check(doc.Find("SW1") is null && doc.Find("BTN0") is null && doc["SW0"] is { Setting: 1, OffValue: 0 }, "board: undone");
         }
         // the machine is finite: the 17th integrator is refused
         Load(new PanelDocument(), null, start: false);
