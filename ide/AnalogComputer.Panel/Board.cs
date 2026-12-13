@@ -27,6 +27,7 @@ public sealed class Board : IMachine
     private Table? boardTable;           // the table the engine runs
     private int bank;
     private readonly int[] channelSlot = [-1, -1, -1, -1];
+    private int zeroSlot = H.ZeroSlot;
     private string?[] channels = new string?[4];
     private RunMode runMode = RunMode.Manual;
     private RunSettings run = new();
@@ -80,6 +81,21 @@ public sealed class Board : IMachine
     /// <summary>The serial port the board is on.</summary>
     public string Port { get; }
     public BoardInfo? Info => link.Info;
+
+    /// <summary>Reads engine or outside-world registers (low words) on the board's thread, between polls.</summary>
+    public Task<uint[]> ReadAsync(int address, int count)
+    {
+        var done = new TaskCompletionSource<uint[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        commands.Enqueue(() =>
+        {
+            try { done.SetResult(link.ReadBlock(address, count)); }
+            catch (Exception ex) { done.SetException(ex); }
+        });
+        return done.Task;
+    }
+
+    /// <summary>The board has the outside world (design 4.10): XADC inputs, DAC outputs, comparator pins.</summary>
+    public bool OutsideWorld => link.Info is { } i && i.WrapperVersion >= H.OutsideWorldVersion;
     public Snapshot? Latest => latest;
     public string? Error { get; private set; }
     public Table? Table { get; private set; }
@@ -122,26 +138,46 @@ public sealed class Board : IMachine
                 writes.Add(new(H.Period, (ulong)H.PeriodClocks(table)));
                 writes.Add(new(H.Mode, (ulong)Mode.IC));
             }
-            else if (old is not null && Simulator.SameStructure(old, table) && Simulator.SameStructure(boardTable, table))
-            {
-                writes.AddRange(H.Coefficients(table, [.. table.Terms.Select(t => t.Coefficient)], bank));
-            }
             else
             {
-                // the new table into the other bank, then the switch at a frame boundary
-                link.WriteAll(H.Load(table, 1 - bank));
-                bank = 1 - bank;
-                writes.AddRange(H.InitialValues(table));
-                if (newFrame)
-                    writes.Add(new(H.Period, (ulong)H.PeriodClocks(table)));
-                writes.Add(new(H.Bank, (ulong)bank));
-            }
-            foreach (var (name, value) in inputs)
-                if (table.HasSlot(name))
+                // The engine keeps running frames while the ARM writes word by word, so an update is
+                // framed by period 0 (no frame starts) and the period again: it lands between two
+                // frames as a whole, as in SIM. Machine time counts frames; the pause is a few µs.
+                writes.Add(new(H.Period, 0));
+                if (old is not null && Simulator.SameStructure(old, table) && Simulator.SameStructure(boardTable, table))
                 {
-                    long v = Math.Clamp(table.Formats.ToValue(value), -table.Formats.Limit, table.Formats.Limit);
-                    writes.Add(new(H.Value + table.SlotOf(name), (ulong)v & 0xFFFF_FFFF));
+                    // the words that differ from the table on the board (a turned potentiometer)
+                    writes.AddRange(H.Coefficients(boardTable, [.. table.Terms.Select(t => t.Coefficient)], bank));
                 }
+                else
+                {
+                    // the new table into the other bank (frames go on in the live one), then values and switch
+                    link.WriteAll(H.Load(table, 1 - bank));
+                    bank = 1 - bank;
+                    writes.AddRange(H.InitialValues(table));
+                    writes.Add(new(H.Bank, (ulong)bank));
+                }
+            }
+            if (OutsideWorld)
+            {
+                // the analog inputs come from the XADC (A0..A8), the comparators C1..C4 drive pins IO4..IO7
+                for (int n = 0; n < H.AnalogInputs; n++)
+                    writes.Add(new(H.InputMap + n, table.HasSlot($"A{n}") ? H.InputWord(table.SlotOf($"A{n}"), true) : 0));
+                for (int k = 0; k < H.ComparatorPins; k++)
+                    writes.Add(new(H.PinMap + k, table.HasSlot($"C{k + 1}") ? H.PinWord(table.SlotOf($"C{k + 1}"), true) : 0));
+            }
+            else
+                foreach (var (name, value) in inputs)
+                    if (table.HasSlot(name))
+                    {
+                        long v = Math.Clamp(table.Formats.ToValue(value), -table.Formats.Limit, table.Formats.Limit);
+                        writes.Add(new(H.Value + table.SlotOf(name), (ulong)v & 0xFFFF_FFFF));
+                    }
+            // a channel that is off reads a slot no element writes, kept at 0 (its output stays at 1.65 V)
+            zeroSlot = table.SlotNames.Length < H.MaxSlots ? H.ZeroSlot : 0;
+            writes.Add(new(H.Value + zeroSlot, 0));
+            if (boardTable is not null)
+                writes.Add(new(H.Period, (ulong)H.PeriodClocks(table)));
             link.WriteAll(writes);
             boardTable = table;
             for (int ch = 0; ch < 4; ch++)
@@ -221,7 +257,7 @@ public sealed class Board : IMachine
         capture = new Sweep((string?[])channels.Clone(), capLength, capDecimation / Rate, SweepLength);
         long slots = 0;
         for (int ch = 0; ch < 4; ch++)
-            slots |= (long)Math.Max(0, channelSlot[ch]) << (8 * ch);
+            slots |= (long)(channelSlot[ch] >= 0 ? channelSlot[ch] : zeroSlot) << (8 * ch);   // off: an output at 0
         link.WriteAll([
             new(H.CaptureSlots, (ulong)slots),
             new(H.CaptureDecimation, (ulong)capDecimation),

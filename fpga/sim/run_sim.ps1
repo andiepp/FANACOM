@@ -37,7 +37,7 @@ try {
     } else {
         $src = @("$root\fpga\rtl\ac_engine.sv", "$sim\tb_engine.sv")
         $def = @()
-        if ($Axi) { $src += "$root\fpga\rtl\fanacom_top.v"; $def = @('-d', 'AXI') }
+        if ($Axi) { $src += "$root\fpga\rtl\fanacom_top.v", "$sim\fanacom_xadc_sim.v"; $def = @('-d', 'AXI') }   # the XADC stand-in: fixed results
         & "$bin\xvlog.bat" -sv -i "$root\fpga\rtl" @def @src -nolog
         if ($LASTEXITCODE) { throw 'xvlog failed' }
         & "$bin\xelab.bat" tb_engine -s tb_engine -O3 -nolog -debug off

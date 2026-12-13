@@ -4,6 +4,7 @@
 //   dotnet run --project tools/BoardCheck -- <port> vectors     replays fpga/sim/vectors (stepped frames)
 //   dotnet run --project tools/BoardCheck -- <port> live        every example in real time, captures compared
 //   dotnet run --project tools/BoardCheck -- <port> machine     the IDE's Board machine: REP, manual OP, a turned pot, the 2 µs frame
+//   dotnet run --project tools/BoardCheck -- <port> io          the outside world (4.10) with nothing wired: inputs, DAC codes, a comparator pin
 //
 // "vectors" is the RTL testbench over the serial port: every write, every frame stepped and compared.
 // "live" runs every example as a single run on the engine's own frame clock (1 µs or 2 µs) and compares
@@ -18,7 +19,7 @@ using H = AnalogComputer.Engine.HardwareImage;
 
 if (args.Length < 2)
 {
-    Console.WriteLine("usage: BoardCheck <port> info|vectors|live|machine");
+    Console.WriteLine("usage: BoardCheck <port> info|vectors|live|machine|io");
     return 2;
 }
 if (args[1] == "machine")
@@ -37,6 +38,7 @@ return args[1] switch
     "info" => 0,
     "vectors" => Checks.Vectors(link),
     "live" => Checks.Live(link),
+    "io" => IoCheck.Run(link, info),
     _ => 2,
 };
 
@@ -359,11 +361,86 @@ static class MachineCheck
         return b.Latest;
     }
 
+    /// <summary>The model's capture of one REP run of the document, as the board arms it.</summary>
+    private static CaptureModel ModelRun(PanelDocument doc, Table t)
+    {
+        long ic = (long)Math.Round(doc.Run.IcSeconds * t.Formats.FrameRate), op = (long)Math.Round(doc.Run.OpSeconds * t.Formats.FrameRate);
+        long dec = Math.Max(1, (op + 1999) / 2000);
+        var cap = new CaptureModel { Decimation = dec, Length = (int)Math.Min(H.CaptureSamples, (op - 1) / dec + 1) };
+        for (int c = 0; c < 4; c++)
+            cap.Slots[c] = doc.Scope.Channels[c] is { } n && t.HasSlot(n) ? t.SlotOf(n) : 0;
+        cap.Arm(CaptureModel.AtRunStart);
+        var e = new AnalogComputer.Engine.Engine(t, Integration.SemiImplicit);
+        e.StartRepetitive(ic, op);
+        for (long k = 0; k < ic + op; k++)
+        {
+            e.Step();
+            cap.AfterFrame(e);
+        }
+        return cap;
+    }
+
+    /// <summary>A REP sweep that started after <paramref name="before"/> finished (the second new one: the first may straddle a change).</summary>
+    private static Sweep? NextCleanSweep(Board b, Sweep? before, double seconds)
+    {
+        var s = WaitFor(b, x => x.Finished.Count >= 2 && x.Finished[0] != before && x.Finished[1] != before, seconds);
+        return s is not null && s.Finished.Count >= 2 && s.Finished[0] != before && s.Finished[1] != before ? s.Finished[0] : null;
+    }
+
+    /// <summary>The sweep against the model's run, sample for sample; returns channel A's peak.</summary>
+    private static double CompareRun(Sweep? sweep, PanelDocument doc, string what)
+    {
+        var t = PanelCompiler.Build(doc).Table!;
+        var cap = ModelRun(doc, t);
+        int bad = 0;
+        double peak = 0;
+        if (sweep is not null)
+            for (int c = 0; c < 4; c++)
+                if (doc.Scope.Channels[c] is not null)
+                    for (int i = 0; i < Math.Min(sweep.Count, cap.Count); i++)
+                    {
+                        if (sweep.Samples[c][i] != (int)cap.Data[c][i] / (double)t.Formats.One)
+                            bad++;
+                        if (c == 0)
+                            peak = Math.Max(peak, Math.Abs(sweep.Samples[c][i]));
+                    }
+        if (bad > 0 && sweep is not null && Environment.GetEnvironmentVariable("BOARDCHECK_DUMP") == "1")
+        {
+            Console.WriteLine("  slots: " + string.Join(", ", t.SlotNames.Select((n, i) => $"{i}={n}")) + "; constants: " + string.Join(", ", t.Constants.Select(c => $"{c.Slot}:{c.Value}")));
+            for (int i = 0; i < 6; i++)
+                Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"  {i}: board {sweep.Samples[0][i]:0.000000}  model {(int)cap.Data[0][i] / (double)t.Formats.One:0.000000}"));
+        }
+        Check(sweep is not null && sweep.Count == cap.Count && bad == 0,
+            string.Create(CultureInfo.InvariantCulture, $"{what}: {sweep?.Count ?? 0} samples (model {cap.Count}), {bad} differ, channel A peak {peak:0.0000}"));
+        return peak;
+    }
+
     public static int Run(string port)
     {
         using var b = Board.Open(port);
         Console.WriteLine($"{b.Name}: firmware {b.Info?.FirmwareText}");
 
+        // the outputs (4.10): a scope channel that is off stays at 0 (code 32768), one that is on follows its slot
+        if (b.OutsideWorld)
+        {
+            var gen = new PanelDocument();
+            var g1 = gen.Add(ElementType.Generator, 0, 0);
+            g1.Frequency = 200;
+            g1.Setting = 0.8;
+            b.Apply(gen);
+            b.OP();
+            Thread.Sleep(300);
+            var off = b.ReadAsync(H.ReadDac, 4).Result.Select(x => x & 0xFFFF).ToArray();
+            Check(off.All(x => x == 32768), $"G1 alone, all channels off: output codes {string.Join(", ", off)} (all 32768)");
+            gen.Scope.Channels[0] = "G1";
+            b.Apply(gen);
+            Thread.Sleep(300);
+            var codes = Enumerable.Range(0, 20).Select(_ => b.ReadAsync(H.ReadDac, 4).Result.Select(x => x & 0xFFFF).ToArray()).ToArray();
+            int lo = (int)codes.Min(c => c[0]), hi = (int)codes.Max(c => c[0]);
+            Check(hi - lo > 10000 && codes.All(c => c[1] == 32768 && c[2] == 32768 && c[3] == 32768),
+                $"channel A on G1: output A between {lo} and {hi} in 20 reads, B..D at 32768");
+            b.IC();
+        }
         // REP: every run starts a sweep; the sweep is the model's run, sample for sample
         var ex = ExampleLibrary.All[0];
         var doc = ex.Build();
@@ -373,35 +450,40 @@ static class MachineCheck
         b.Repetitive(doc.Run);
         var s = WaitFor(b, x => x.RunMode == RunMode.Repetitive && x.Finished.Count >= 2, 5);
         Check(s is not null && s.Finished.Count >= 2, $"{ex.Title}, REP: {s?.Finished.Count ?? 0} sweeps in 5 s, trigger {s?.Trigger}, fault {b.Fault ?? "none"}");
-        if (s is not null && s.Finished.Count >= 1)
-        {
-            var sweep = s.Finished[0];
-            var t = s.Table;
-            long ic = (long)Math.Round(doc.Run.IcSeconds * t.Formats.FrameRate), op = (long)Math.Round(doc.Run.OpSeconds * t.Formats.FrameRate);
-            long frames = op;
-            long dec = Math.Max(1, (frames + 1999) / 2000);
-            var cap = new CaptureModel { Decimation = dec, Length = (int)Math.Min(H.CaptureSamples, (frames - 1) / dec + 1) };
-            for (int c = 0; c < 4; c++)
-                cap.Slots[c] = doc.Scope.Channels[c] is { } n && t.HasSlot(n) ? t.SlotOf(n) : 0;
-            cap.Arm(CaptureModel.AtRunStart);
-            var e = new AnalogComputer.Engine.Engine(t, Integration.SemiImplicit);
-            e.StartRepetitive(ic, op);
-            for (long k = 0; k < ic + op; k++)
-            {
-                e.Step();
-                cap.AfterFrame(e);
-            }
-            int bad = 0;
-            for (int c = 0; c < 4; c++)
-                if (doc.Scope.Channels[c] is not null)
-                    for (int i = 0; i < Math.Min(sweep.Count, cap.Count); i++)
-                        if (sweep.Samples[c][i] != (int)cap.Data[c][i] / (double)t.Formats.One)
-
-                            bad++;
-            Check(sweep.Count == cap.Count && bad == 0, $"REP sweep = the model's run: {sweep.Count} samples (model {cap.Count}), {bad} differ, dt {sweep.Dt * 1e6:0} µs");
+        CompareRun(s?.Finished[0], doc, "REP sweep = the model's run");
+        if (s is not null)
             Check(s.Values.All(v => !double.IsNaN(v)) && s.Speed > 0.98 && s.Speed < 1.02, string.Create(CultureInfo.InvariantCulture, $"values and real time: speed {s.Speed:0.000}"));
-        }
 
+        // a turned potentiometer in REP (G1 -> P1 -> S1, +1 -> P2 -> S1): the next sweep is the model's run at the new setting
+        var knob = new PanelDocument();
+        var g = knob.Add(ElementType.Generator, 0, 0);
+        g.Frequency = 500;
+        g.Setting = 0.5;
+        knob.Add(ElementType.Reference, 0, 200).Setting = 1;
+        var p1 = knob.Add(ElementType.Potentiometer, 150, 0);
+        knob.Add(ElementType.Potentiometer, 150, 200).Setting = 0.1;
+        knob.Add(ElementType.Summer, 300, 100);
+        knob.Connect("G1", "P1", "in");
+        knob.Connect("P1", "S1", "in1");
+        knob.Connect("R1", "P2", "in");
+        knob.Connect("P2", "S1", "in4");
+        knob.Scope.Channels[0] = "S1";
+        knob.Run.IcSeconds = 0.1;
+        knob.Run.OpSeconds = 0.1;
+        double last = 0;
+        foreach (double setting in new[] { 0.9, 0.2, 0.6 })
+        {
+            p1.Setting = setting;
+            var before = b.Latest?.Finished.FirstOrDefault();
+            b.Apply(knob);
+            if (setting == 0.9)
+                b.Repetitive(knob.Run);
+            double peak = CompareRun(NextCleanSweep(b, before, 5), knob, string.Create(CultureInfo.InvariantCulture, $"REP, P1 at {setting}"));
+            Check(Math.Abs(peak - (0.5 * setting + 0.1)) < 0.01 && peak != last,
+                string.Create(CultureInfo.InvariantCulture, $"P1 at {setting}: channel A peak {peak:0.000}, expected about {0.5 * setting + 0.1:0.000}"));
+            last = peak;
+        }
+        b.Apply(doc);
         // manual: IC, OP from IC starts a sweep at the run start; the next ones on channel A or AUTO
         b.IC();
         Thread.Sleep(200);
@@ -416,7 +498,7 @@ static class MachineCheck
             pot.Setting *= 0.5;
             b.Apply(doc);
             Thread.Sleep(300);
-            Check(b.Fault is null && !b.Lost, $"potentiometer {pot.Name} turned to {pot.Setting:0.###}: fault {b.Fault ?? "none"}");
+            Check(b.Fault is null && !b.Lost, $"manual OP, potentiometer {pot.Name} turned to {pot.Setting:0.###}: fault {b.Fault ?? "none"}");
         }
 
         // a patch for the 2 µs frame: the board's period follows, machine time stays right
@@ -448,6 +530,111 @@ static class MachineCheck
         b.IC();
         Thread.Sleep(200);
         Console.WriteLine($"{(errors == 0 ? "ALL PASS" : "FAILED")}: machine check, {errors} failures");
+        return errors == 0 ? 0 : 1;
+    }
+}
+/// <summary>The outside world (design 4.10) on the board, with nothing wired to it.</summary>
+static class IoCheck
+{
+    private static int errors;
+
+    private static void Check(bool ok, string what)
+    {
+        Console.WriteLine($"{(ok ? "PASS" : "FAIL")} {what}");
+        if (!ok)
+            errors++;
+    }
+
+    public static int Run(BoardLink link, BoardInfo info)
+    {
+        if (info.WrapperVersion < H.OutsideWorldVersion)
+        {
+            Console.WriteLine($"FAIL the board's wrapper {info.WrapperVersion:X8} has no outside world (needs {H.OutsideWorldVersion:X8})");
+            return 1;
+        }
+        // A0..A8 into summers, so each has a slot; C1 switches +1/-1 on a 1234.5 Hz sine
+        var doc = new PanelDocument();
+        for (int n = 0; n < H.AnalogInputs; n++)
+        {
+            doc.Add(ElementType.Input, 0, 60 * n);
+            doc.Add(ElementType.Summer, 150, 60 * n);
+            doc.Connect($"A{n}", $"S{n + 1}", "in1");
+        }
+        var g = doc.Add(ElementType.Generator, 300, 0);
+        g.Frequency = 1234.5;
+        g.Setting = 1;
+        doc.Add(ElementType.Reference, 300, 100).Setting = 1;
+        doc.Add(ElementType.Reference, 300, 200).Setting = -1;
+        doc.Add(ElementType.Comparator, 450, 100);
+        doc.Connect("G1", "C1", "c");
+        doc.Connect("R1", "C1", "a");
+        doc.Connect("R2", "C1", "b");
+        var t = PanelCompiler.Build(doc).Table!;
+        int[] inSlot = [.. Enumerable.Range(0, H.AnalogInputs).Select(n => t.SlotOf($"A{n}"))];
+        int sC = t.SlotOf("C1"), sP = t.SlotOf("R1"), sM = t.SlotOf("R2");
+
+        link.ResetEngine();
+        var w = new List<HardwareWrite>();
+        w.AddRange(H.Load(t, 0));
+        w.AddRange(H.InitialValues(t));
+        w.Add(new(H.ClearStates, 0xFFFFF));
+        w.Add(new(H.Bank, 0));
+        w.Add(new(H.CaptureSlots, (ulong)(inSlot[0] | sC << 8 | sP << 16 | sM << 24)));
+        for (int n = 0; n < H.AnalogInputs; n++)
+            w.Add(new(H.InputMap + n, H.InputWord(inSlot[n], true)));
+        w.Add(new(H.PinMap, H.PinWord(sC, true)));
+        w.Add(new(H.Period, (ulong)H.PeriodClocks(t)));
+        w.Add(new(H.Mode, (ulong)Mode.OP));
+        link.WriteAll(w);
+        Thread.Sleep(100);
+
+        // every input converts, about 87 kS/s each
+        var watch = Stopwatch.StartNew();
+        var c0 = link.ReadBlock(H.InputMap, H.AnalogInputs);
+        Thread.Sleep(300);
+        var c1 = link.ReadBlock(H.InputMap, H.AnalogInputs);
+        double dt = watch.Elapsed.TotalSeconds;
+        for (int n = 0; n < H.AnalogInputs; n++)
+        {
+            double rate = (ushort)((c1[n] >> 16) - (c0[n] >> 16)) / dt;    // the count is 16 bits: wraps after 0.75 s
+            double volts = (c1[n] & 0xFFFF) / 65536.0 * (n < 6 ? 3.32 : 1.0);
+            Check(rate > 50e3 && rate < 150e3, string.Create(CultureInfo.InvariantCulture,
+                $"A{n}: {rate / 1e3:0.0} kS/s, result {c1[n] & 0xFFFF:X4} ({volts:0.000} V {(n < 6 ? "at the pin" : "between the pins")})"));
+        }
+
+        // the slot holds the result as Q2.30 (read right after the result: an open input wanders a little)
+        for (int n = 0; n < H.AnalogInputs; n++)
+        {
+            var r = link.ReadAll([H.InputMap + n, H.ReadValue + inSlot[n]]);
+            double expect = H.InputValue((int)(r[0] & 0xFFFF)) / (double)(1L << 30);
+            double got = (int)(uint)r[1] / (double)(1L << 30);
+            Check(Math.Abs(got - expect) < 0.02, string.Create(CultureInfo.InvariantCulture, $"A{n} in its slot: {got:+0.0000;-0.0000} MU, from the result {expect:+0.0000;-0.0000}"));
+        }
+
+        // DAC codes: C = +1, D = -1 exactly; B is C1 (+1 or -1); A follows A0
+        var d = link.ReadBlock(H.ReadDac, 4);
+        int plus = H.DacCode(1 << 30), minus = H.DacCode(-(1 << 30));
+        Check((d[2] & 0xFFFF) == plus && (d[3] & 0xFFFF) == minus, $"DAC C (+1) code {d[2] & 0xFFFF} = {plus}, D (-1) code {d[3] & 0xFFFF} = {minus}");
+        Check((d[1] & 0xFFFF) == plus || (d[1] & 0xFFFF) == minus, $"DAC B (C1, +-1) code {d[1] & 0xFFFF}");
+        var a = link.ReadAll([H.ReadValue + inSlot[0], H.ReadDac]);
+        int expectA = H.DacCode((int)(uint)a[0]);
+        Check(Math.Abs((int)(a[1] & 0xFFFF) - expectA) < 200, $"DAC A (A0) code {a[1] & 0xFFFF}, from its slot {expectA}");
+
+        // the comparator pin follows C1's decision: high about half the time
+        int high = 0, reads = 300;
+        bool mapOk = true;
+        for (int i = 0; i < reads; i++)
+        {
+            ulong p = link.ReadOne(H.PinMap);
+            high += (int)(p >> 16) & 1;
+            mapOk &= (p & 0x1FF) == (ulong)(0x100 | sC);
+        }
+        var others = link.ReadBlock(H.PinMap + 1, 3);
+        Check(mapOk && high > reads / 5 && high < reads * 4 / 5 && others.All(x => (x >> 16 & 1) == 0),
+            $"pin IO4 on C1: high in {high} of {reads} reads; IO5..IO7 low");
+
+        link.WriteOne(H.Mode, (ulong)Mode.IC);
+        Console.WriteLine($"{(errors == 0 ? "ALL PASS" : "FAILED")}: outside world, {errors} failures");
         return errors == 0 ? 0 : 1;
     }
 }

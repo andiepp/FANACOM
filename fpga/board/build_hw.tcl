@@ -1,4 +1,4 @@
-# FANACOM on the Arty Z7-20 (design 4.9): Zynq PS (board preset) and the engine (fanacom_top, module
+# FANACOM on the Arty Z7-20 (design 4.9, 4.10): Zynq PS (board preset) and the engine (fanacom_top, module
 # reference) on M_AXI_GP0. The PS side of the bus runs at 100 MHz (FCLK0), the engine at 200 MHz (FCLK1);
 # the AXI interconnect between them converts the clock.
 #
@@ -17,7 +17,7 @@ set out_dir    [file join $here build hw]
 file mkdir $out_dir
 create_project fanacom [file join $out_dir proj] -part $part -force
 set_property board_part $board_part [current_project]
-add_files -norecurse [list [file join $rtl fanacom_top.v] [file join $rtl ac_engine.sv] [file join $rtl ac_sine_table.svh]]
+add_files -norecurse [list [file join $rtl fanacom_top.v] [file join $rtl fanacom_xadc.v] [file join $rtl ac_engine.sv] [file join $rtl ac_sine_table.svh]]
 set_property file_type {Verilog Header} [get_files ac_sine_table.svh]
 set_property include_dirs $rtl [current_fileset]
 add_files -fileset constrs_1 -norecurse [file join $here pins.xdc]
@@ -64,6 +64,12 @@ foreach seg [get_bd_addr_segs -of_objects [get_bd_addr_spaces ps7/Data]] {
 
 create_bd_port -dir O -from 3 -to 0 led
 connect_bd_net [get_bd_ports led] [get_bd_pins fanacom/led]
+# the outside world (design 4.10): XADC inputs, sigma-delta outputs, comparator pins
+create_bd_port -dir I -from 8 -to 0 an_p
+create_bd_port -dir I -from 8 -to 0 an_n
+create_bd_port -dir O -from 3 -to 0 dac
+create_bd_port -dir O -from 3 -to 0 cmp
+foreach p {an_p an_n dac cmp} { connect_bd_net [get_bd_ports $p] [get_bd_pins fanacom/$p] }
 
 validate_bd_design
 save_bd_design

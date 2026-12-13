@@ -29,7 +29,11 @@ module ac_engine (
     output logic        idle,        // no frame running, nothing queued, no frames left to step
     output logic        frame_done,  // one clock at the end of every frame
     output logic [1:0]  mode_o,      // mode of the last frame: 0 IC, 1 OP, 2 HOLD (for lamps)
-    output logic        ovl_o        // an overload since the run started
+    output logic        ovl_o,       // an overload since the run started
+    output logic [127:0] chan_o,     // the capture's four channels after every frame, A in [31:0] (DAC outputs)
+    output logic        cmp_v_o,     // a comparator decided: its output slot and whether its control was >= 0
+    output logic [7:0]  cmp_slot_o,
+    output logic        cmp_dec_o
 );
 
     // ---- formats (design 4.4) -------------------------------------------------------------------
@@ -299,6 +303,9 @@ module ac_engine (
     always_ff @(posedge clk) begin
         s_v <= e_v && (e_kind == K_SUM || e_kind == K_SCL || e_kind == K_CMP);
         s_out <= e_out;
+        cmp_v_o <= e_v && e_kind == K_CMP && !rst;
+        cmp_slot_o <= e_out;
+        cmp_dec_o <= e_sum >= 0;
         case (e_kind)
             K_SUM:   s_raw <= -44'(e_sum);
             K_SCL:   s_raw <= 44'(e_a);
@@ -753,6 +760,8 @@ module ac_engine (
     logic        cap_we;
     logic [11:0] cap_wa;
     logic [31:0] cap_wd [0:3];
+    logic        cap_op;                       // the frame read was an OP frame: the capture decides
+    assign chan_o = {cap_wd[3], cap_wd[2], cap_wd[1], cap_wd[0]};
     (* ram_style = "block" *) logic [31:0] cap_mem0 [0:4095];
     (* ram_style = "block" *) logic [31:0] cap_mem1 [0:4095];
     (* ram_style = "block" *) logic [31:0] cap_mem2 [0:4095];
@@ -776,8 +785,10 @@ module ac_engine (
     always_ff @(posedge clk) begin
         logic trig;
         cap_we <= 1'b0;
-        if (frame_done && last_mode == M_OP) begin
+        // the channels are read after every frame (DAC outputs); the capture decides after OP frames only
+        if (frame_done) begin
             cap_act <= 1'b1;
+            cap_op <= last_mode == M_OP;
             cap_c <= '0;
             cap_rs <= rs_f;
             cap_rf <= run_frames;
@@ -801,7 +812,7 @@ module ac_engine (
                 wt_inc <= cap_waited + 1;
                 n_inc  <= cap_count + 1;
             end
-            if (cap_c == 3'd4) begin
+            if (cap_c == 3'd4 && cap_op) begin
                 // as CaptureModel.AfterFrame: a trigger starts the run with its first sample at once
                 case (cap_mode)
                     2'd1:    trig = cap_rs;
@@ -828,9 +839,11 @@ module ac_engine (
                     end
                     cap_phase <= f_phw ? '0 : ph_inc;
                 end
-                for (int c = 0; c < 4; c++) cap_wd[c] <= cv[c];
                 prev_a <= cv[0];
                 prev_ok <= 1'b1;
+            end
+            if (cap_c == 3'd4) begin
+                for (int c = 0; c < 4; c++) cap_wd[c] <= cv[c];
                 cap_act <= 1'b0;
             end
         end

@@ -53,6 +53,33 @@ public static class HardwareImage
     public const int ReadState = 0x0310;      // + integrator
     public const int ReadPhase = 0x0320;      // + generator
 
+    // ---- the outside world (design 4.10): the board's wrapper answers these, from wrapper version 2 ----
+    public const uint OutsideWorldVersion = 0x00020000;
+    public const int InputMap = 0xF000;       // + input (A0..A8): [7:0] slot, [8] on, [31:16] zero code; read: [15:0] result, [31:16] count
+    public const int PinMap = 0xF010;         // + pin (IO4..IO7): [7:0] comparator output slot, [8] on; read: also [16] the pin
+    public const int ReadDac = 0xF020;        // + channel (A..D on IO0..IO3): [15:0] output code
+    public const int AnalogInputs = 9;
+    public const int ComparatorPins = 4;
+    public const int ZeroCode = 0x8000;       // the XADC result that is 0 MU (mid-range)
+    public const int ZeroSlot = MaxSlots - 1; // kept at 0 by the IDE: the channel slot of a scope channel that is off (its output at 0 MU)
+
+    public static ulong InputWord(int slot, bool on, int zero = ZeroCode) =>
+        (ulong)(uint)(slot & 0xFF) | (on ? 1UL << 8 : 0UL) | ((ulong)(uint)(zero & 0xFFFF) << 16);
+
+    public static ulong PinWord(int slot, bool on) => (ulong)(uint)(slot & 0xFF) | (on ? 1UL << 8 : 0UL);
+
+    /// <summary>An XADC result as the wrapper writes it into an input's slot: clamp(result - zero, ±40960) · 2^15 (Q2.30).</summary>
+    public static long InputValue(int result, int zero = ZeroCode) => Math.Clamp(result - zero, -40960, 40960) * 32768L;
+
+    /// <summary>A DAC output code as the wrapper makes it: value × 0.80078 (shift-adds), -1.25..+1.25 MU on 1..65535.</summary>
+    public static int DacCode(int value)
+    {
+        long x = value;
+        long s = (x - (x >> 2)) + ((x >> 4) - (x >> 6)) + (x >> 8);
+        long q = s >> 15;
+        return q > 32767 ? 65535 : q < -32767 ? 1 : (int)(q + 32768);
+    }
+
     public const int MaxPairs = 512;
     public const int MaxSlots = 256;
     public const int Integrators = 16;

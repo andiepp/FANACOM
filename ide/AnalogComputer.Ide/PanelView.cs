@@ -915,6 +915,68 @@ public sealed class PanelView : FrameworkElement
 
     // ---- menus --------------------------------------------------------------------------------
 
+    /// <summary>The rack's frequency steps for a signal generator (1-2-5, up to the engine's limit).</summary>
+    private static readonly double[] FrequencySteps = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10_000, 20_000, 50_000];
+
+    /// <summary>A generator's frequency typed as Hz, "1.5k" or "2 kHz", clamped to 0 … the engine's limit.</summary>
+    private void SetFrequency(PanelElement el, string typed)
+    {
+        string text = typed.Trim().Replace(',', '.');
+        double scale = 1;
+        if (text.EndsWith("hz", StringComparison.OrdinalIgnoreCase))
+            text = text[..^2].Trim();
+        if (text.EndsWith('k') || text.EndsWith('K'))
+        {
+            scale = 1000;
+            text = text[..^1].Trim();
+        }
+        if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double hz))
+        {
+            Message?.Invoke($"not a number: {typed}");
+            return;
+        }
+        hz *= scale;
+        if (hz < 0 || hz > Translator.MaxGeneratorFrequency)
+            Message?.Invoke($"the generator goes from 0 to {Translator.MaxGeneratorFrequency / 1000:0} kHz");
+        Change(() => el.Frequency = Math.Clamp(hz, 0, Translator.MaxGeneratorFrequency));
+    }
+
+    /// <summary>A small dialog for a generator's frequency (the rack view, which has no text box on the panel).</summary>
+    private void AskFrequency(PanelElement el)
+    {
+        var box = new TextBox
+        {
+            Text = el.Frequency.ToString("0.######", CultureInfo.InvariantCulture),
+            FontFamily = new FontFamily("Consolas"),
+            FontSize = 13,
+            MinWidth = 160,
+            Margin = new Thickness(0, 6, 0, 12),
+        };
+        var ok = new Button { Content = "OK", IsDefault = true, MinWidth = 72 };
+        var cancel = new Button { Content = "Cancel", IsCancel = true, MinWidth = 72, Margin = new Thickness(8, 0, 0, 0) };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        buttons.Children.Add(ok);
+        buttons.Children.Add(cancel);
+        var content = new StackPanel { Margin = new Thickness(14) };
+        content.Children.Add(new TextBlock { Text = $"Frequency of {el.Name} in Hz (k for kHz), 0 … {Translator.MaxGeneratorFrequency / 1000:0} kHz" });
+        content.Children.Add(box);
+        content.Children.Add(buttons);
+        var dlg = new Window
+        {
+            Title = $"{el.Name} frequency",
+            Content = content,
+            SizeToContent = SizeToContent.WidthAndHeight,
+            ResizeMode = ResizeMode.NoResize,
+            ShowInTaskbar = false,
+            Owner = Window.GetWindow(this),
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+        };
+        ok.Click += (_, _) => dlg.DialogResult = true;
+        dlg.Loaded += (_, _) => { box.Focus(); box.SelectAll(); };
+        if (dlg.ShowDialog() == true)
+            SetFrequency(el, box.Text);
+    }
+
     private static MenuItem Item(string header, Action action, bool isChecked = false, bool enabled = true)
     {
         var m = new MenuItem { Header = header, IsChecked = isChecked, IsEnabled = enabled };
@@ -1002,6 +1064,13 @@ public sealed class PanelView : FrameworkElement
                 }
                 else
                 {
+                    // the rack has no text box on the panel: frequency steps, or a small dialog
+                    var f = new MenuItem { Header = "_Frequency" };
+                    foreach (double hz in FrequencySteps.Where(x => x <= Translator.MaxGeneratorFrequency))
+                        f.Items.Add(Item(hz >= 1000 ? $"{hz / 1000:0} kHz" : $"{hz:0} Hz", () => Change(() => el.Frequency = hz), Math.Abs(el.Frequency - hz) < 1e-9));
+                    f.Items.Add(new Separator());
+                    f.Items.Add(Item("_Other…", () => AskFrequency(el)));
+                    menu.Items.Add(f);
                     var a = new MenuItem { Header = "_Amplitude" };
                     foreach (double amp in new[] { 0.1, 0.2, 0.5, 0.8, 1.0 })
                         a.Items.Add(Item(amp.ToString("0.0", CultureInfo.InvariantCulture), () => Change(() => el.Setting = amp), Math.Abs(el.Setting - amp) < 1e-9));
@@ -1090,22 +1159,9 @@ public sealed class PanelView : FrameworkElement
                 return;
             }
             string text = box.Text.Trim().Replace(',', '.');
-            double scale = 1;
-            if (frequency && text.EndsWith("hz", StringComparison.OrdinalIgnoreCase))
-                text = text[..^2].Trim();
-            if (frequency && text.EndsWith('k'))
-            {
-                scale = 1000;
-                text = text[..^1].Trim();
-            }
-            if (frequency && double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double hz))
-            {
-                hz *= scale;
-                if (hz < 0 || hz > Translator.MaxGeneratorFrequency)
-                    Message?.Invoke($"the generator goes from 0 to {Translator.MaxGeneratorFrequency / 1000:0} kHz");
-                Change(() => el.Frequency = Math.Clamp(hz, 0, Translator.MaxGeneratorFrequency));
-            }
-            else if (!frequency && double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double v))
+            if (frequency)
+                SetFrequency(el, box.Text);
+            else if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double v))
             {
                 double min = el.Kind == ElementKind.Input ? -1 : 0;
                 if (v < min || v > 1)

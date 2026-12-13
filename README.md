@@ -12,7 +12,7 @@ or a turned potentiometer is a few register writes, with no FPGA compile.
 
 ## Status
 
-Work in progress. Phases 1 to 3 are done:
+Work in progress. Phases 1 to 5 are done:
 
 | Phase | Content | State |
 |---|---|---|
@@ -20,7 +20,8 @@ Work in progress. Phases 1 to 3 are done:
 | 2 | Windows IDE: patch panel, rack view, potentiometers, IC/OP/HOLD/REP, scope, files, examples, offline simulator | done |
 | 3 | RTL engine with its unit testbench: bit-exact with the model, 200 MHz on the Zynq-7020 | done |
 | 4 | Board: block design, ARM program, protocol; the IDE connects; examples bit-exact live on the board | done |
-| 5–7 | DAC and analog inputs, streaming, manual and release | planned |
+| 5 | Outside world: analog inputs A0..A8 (XADC), the scope channels as voltages on IO0..IO3, comparator pins IO4..IO7; Lorenz attractor on an oscilloscope | done |
+| 6–7 | Continuous streaming, startup patch in flash; manual and release | planned |
 
 ## Contents
 

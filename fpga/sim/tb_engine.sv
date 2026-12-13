@@ -26,7 +26,7 @@ module tb_engine;
     logic [19:0] awaddr = '0, araddr = '0;
     logic [31:0] wdata = '0, rdata;
     logic        awvalid = 1'b0, wvalid = 1'b0, arvalid = 1'b0, awready, wready, bvalid, arready, rvalid;
-    logic [3:0]  led;
+    logic [3:0]  led, dac, cmp;
     logic [1:0]  bresp, rresp;
 
     fanacom_top dut (
@@ -36,7 +36,7 @@ module tb_engine;
         .s_axi_bresp(bresp), .s_axi_bvalid(bvalid), .s_axi_bready(1'b1),
         .s_axi_araddr(araddr), .s_axi_arprot(3'd0), .s_axi_arvalid(arvalid), .s_axi_arready(arready),
         .s_axi_rdata(rdata), .s_axi_rresp(rresp), .s_axi_rvalid(rvalid), .s_axi_rready(1'b1),
-        .led(led));
+        .led(led), .an_p(9'd0), .an_n(9'd0), .dac(dac), .cmp(cmp));
 
     // AXI4-Lite transfers as the PS makes them; every task starts and ends 1 ns after a clock edge
     task automatic axi_write(input logic [19:0] a, input logic [31:0] d);
@@ -94,6 +94,9 @@ module tb_engine;
         end while (!s[4]);
     endtask
 `else
+    logic [127:0] chan_o;
+    logic        cmp_v_o, cmp_dec_o;
+    logic [7:0]  cmp_slot_o;
     ac_engine dut (.*);
 
     task automatic push(input logic [15:0] a, input logic [63:0] d);
@@ -265,6 +268,92 @@ module tb_engine;
             total_errors += errors;
         end
 
+`ifdef AXI
+        // the outside world (4.10), on the machine the last file left, in step mode. The XADC stand-in
+        // gives input n the result 0x1000 (n + 1) + 0x0123.
+        begin
+            logic [63:0] v, r;
+            int sa, sb, ones, cs, cd, seen;
+            errors = 0;
+            sa = slots;  sb = slots + 1;                           // slots no element writes
+            push(16'hF002, {32'd0, 16'h8000, 7'd0, 1'b1, 8'(sa)}); // A2 -> sa, zero code mid-range
+            push(16'hF000, {32'd0, 16'hFFFF, 7'd0, 1'b1, 8'(sb)}); // A0 -> sb, zero code 0xFFFF: clamped
+            repeat (2000) @(posedge clk);
+            #1 wait_idle();
+            read_one(16'(sa), v);
+            if (v[31:0] != 32'((12579 - 32768) <<< 15)) fail($sformatf("A2 into slot %0d: %h", sa, v[31:0]));
+            read_one(16'(sb), v);
+            if (v[31:0] != 32'(-40960 <<< 15)) fail($sformatf("A0 clamped into slot %0d: %h", sb, v[31:0]));
+            read_one(16'hF002, r);
+            if (r[15:0] != 16'h3123 || r[31:16] == 0 || r[63:32] != 0) fail($sformatf("input register A2: %h", r));
+            read_one(16'hF009, r);
+            if (r != 0) fail($sformatf("no input 9: %h", r));
+
+            // DAC: channels A and B on the two slots, one frame, the codes as 0.8 x value
+            push(16'h010A, {32'd0, 16'd0, 8'(sb), 8'(sa)});
+            push(16'h0105, 64'd1);
+            wait_idle();
+            repeat (10) @(posedge clk);
+            #1;
+            for (int c = 0; c < 2; c++) begin
+                longint x, s, q, code;
+                read_one(16'(c == 0 ? sa : sb), v);
+                x = longint'(signed'(v[31:0]));
+                s = (x - (x >>> 2)) + ((x >>> 4) - (x >>> 6)) + (x >>> 8);
+                q = s >>> 15;
+                code = q > 32767 ? 65535 : q < -32767 ? 1 : q + 32768;
+                read_one(16'hF020 + 16'(c), r);
+                if (r[31:0] != 32'(code)) fail($sformatf("DAC %0d: code %0d, expected %0d", c, r[31:0], code));
+                if (c == 0) cs = int'(code);
+            end
+            // its sigma-delta: ones in 65536 updates at 25 MHz = the code
+            ones = 0;
+            repeat (65536) begin
+                repeat (8) @(posedge clk);
+                ones += dac[0];
+            end
+            #1;
+            if (ones < cs - 1 || ones > cs + 1) fail($sformatf("DAC A: %0d ones in 65536, code %0d", ones, cs));
+
+            // comparator pin: the first comparator a frame decides, then its pin after the next frame
+            seen = 0;
+            fork
+                begin
+                    push(16'h0105, 64'd1);
+                    wait_idle();
+                end
+                forever begin
+                    @(posedge clk);
+                    if (dut.engine.cmp_v_o && !seen) begin seen = 1;  cs = dut.engine.cmp_slot_o; end
+                end
+            join_any
+            disable fork;
+            if (seen) begin
+                push(16'hF011, {32'd0, 23'd0, 1'b1, 8'(cs)});        // pin IO5 follows it
+                cd = -1;
+                fork
+                    begin
+                        push(16'h0105, 64'd1);
+                        wait_idle();
+                    end
+                    forever begin
+                        @(posedge clk);
+                        if (dut.engine.cmp_v_o && dut.engine.cmp_slot_o == 8'(cs)) cd = dut.engine.cmp_dec_o;
+                    end
+                join_any
+                disable fork;
+                repeat (5) @(posedge clk);
+                #1 read_one(16'hF011, r);
+                if (cd < 0 || cmp[1] !== 1'(cd) || r[16] !== 1'(cd) || r[8:0] != {1'b1, 8'(cs)})
+                    fail($sformatf("comparator pin on slot %0d: pin %b, register %h, decision %0d", cs, cmp[1], r, cd));
+                if (cmp[0] !== 1'b0 || cmp[2] !== 1'b0) fail("pins that are off must stay low");
+            end
+            push(16'hF000, 64'd0);  push(16'hF002, 64'd0);  push(16'hF011, 64'd0);
+            $display("%s %-45s mismatches %0d%s", errors == 0 ? "PASS" : "FAIL", "Outside world (inputs, DAC, comparator pin)", errors,
+                     seen ? "" : " (no comparator in the last patch)");
+            total_errors += errors;
+        end
+`endif
         $display("%s: %0d files, %0d mismatches", total_errors == 0 ? "ALL PASS" : "FAILED", n_files, total_errors);
         $finish;
     end

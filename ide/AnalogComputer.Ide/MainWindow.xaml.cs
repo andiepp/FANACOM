@@ -1,4 +1,4 @@
-﻿using System.ComponentModel;
+using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -535,7 +535,11 @@ public partial class MainWindow : Window
             ? $"SIM · {RateText(table)} · real time"
             : string.Create(CultureInfo.InvariantCulture, $"SIM · {s.Speed:0.00}× real time");
         MachineText.ToolTip = board is not null
-            ? $"The FPGA engine on the board, firmware {board.Info?.FirmwareText}, engine clock {board.Info?.ClockHz / 1e6:0} MHz"
+            ? $"The FPGA engine on the board, firmware {board.Info?.FirmwareText}, engine clock {board.Info?.ClockHz / 1e6:0} MHz" +
+              (board.OutsideWorld
+                  ? "\nAnalog inputs A0..A8 from the board's analog pins (A0..A5: 1.65 V = 0, 0..3.3 V = -1..+1)," +
+                    "\nscope channels A..D as voltages on IO0..IO3 (1.65 V = 0, 1.32 V per unit), comparators C1..C4 on IO4..IO7"
+                  : "")
             : s.Speed >= 0.98 ? null : "the PC is too slow for real time";
         TimeText.Text = string.Create(CultureInfo.InvariantCulture, $"t = {s.RunTime:0.000} s");
         IcButton.IsChecked = s.RunMode == RunMode.Manual && s.Mode == Mode.IC;
@@ -888,7 +892,7 @@ public partial class MainWindow : Window
         MessageBox.Show(this,
             "Placing: click an element in the palette, then click on the panel. Shift keeps placing; Esc stops. " +
             "A potentiometer dropped onto a cord goes into it.\n\n" +
-            "Signal generator: mouse wheel sets the frequency (±1 %, Shift ±0.1 %), double click types it; right click for waveform and amplitude.\n\n" +
+            "Signal generator: mouse wheel sets the frequency (±1 %, Shift ±0.1 %), double click types it; right click for waveform and amplitude (in the rack also the frequency: steps from 1 Hz to 50 kHz, or Other… to type it).\n\n" +
             "Cords: drag from an output (the dot on the right of a symbol) to an input jack, or the other way round. " +
             "A jack takes one cord; drag a cord out of its jack to move it, or drop it anywhere to pull it. An open jack is 0.\n\n" +
             "Cord paths: drag any segment of a cord sideways to move it; the corners follow. Right click on the cord → Automatic route undoes it.\n\n" +
@@ -1064,6 +1068,22 @@ public partial class MainWindow : Window
         Check(doc["S1"].Rotation == 90, "undo rotation");
         Undo_Click(this, new RoutedEventArgs());
         Check(doc["S1"].Rotation == 0, "undo to unturned");
+
+        // the rack's generator menu: frequency steps (1 Hz .. 50 kHz) and Other…; a step sets it, undo takes it back
+        {
+            Load(ExampleLibrary.All.First(x => x.Title.StartsWith("Low-pass")).Build(), null, start: false);
+            var g = doc["G1"];
+            double was = g.Frequency;
+            var freq = Panel.ElementMenu(g, rack: true).Items.OfType<MenuItem>().FirstOrDefault(m => m.Header as string == "_Frequency");
+            var steps = freq?.Items.OfType<MenuItem>().ToList() ?? [];
+            Check(steps.Count == 16 && steps[0].Header as string == "1 Hz" && steps[^2].Header as string == "50 kHz" && steps[^1].Header as string == "_Other…",
+                $"rack frequency menu: {string.Join(", ", steps.Select(m => m.Header))}");
+            steps.FirstOrDefault(m => m.Header as string == "1 kHz")?.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Check(g.Frequency == 1000, $"rack frequency step 1 kHz: {g.Frequency}");
+            Undo_Click(this, new RoutedEventArgs());
+            Check(doc["G1"].Frequency == was, $"undo the frequency step: {doc["G1"].Frequency}");
+            Load(ExampleLibrary.HarmonicOscillator(), null, start: false);   // the steps below work on it
+        }
 
         // moving segments of the cord I1 -> I2.in1 (across, then up and across)
         {

@@ -10,7 +10,8 @@ same day (IDE 0.3.0). The retro look and the rack view (section 6.8) followed
 on 2026-12-13 after the user approved the mockup (IDE 0.4.0).
 Phase 3 (RTL engine) built 2026-12-13: bit-exact with the model, 200 MHz met
 (section 4.8); confirmed by the user 2026-12-13, with D8 = per-patch frame.
-Phase 4 (board) built 2026-12-13: all examples bit-exact live on the board (section 4.9).
+Phase 4 (board) built 2026-12-13: all examples bit-exact live on the board (section 4.9); confirmed by the user 2026-12-13.
+Phase 5 (outside world) built 2026-12-13: XADC inputs, sigma-delta outputs, comparator pins (section 4.10); confirmed by the user 2026-12-13.
 Open decisions are listed in section 10. The classic analog-computer symbols
 were chosen by the user on 2026-12-12 (section 3).
 
@@ -432,7 +433,83 @@ values, peaks, overload words, the capture's new samples); its scope sweeps
 are the capture unit's, armed for each sweep with the scope's channels, time
 base and trigger (run start in REP and single runs, channel A or AUTO in
 manual OP). Halt on overload acts within one poll on the board, at the frame
-in SIM.## 5. ARM program and protocol
+in SIM.
+
+**Updates while the engine runs** (found by the user 2026-12-13: a turned
+potentiometer did not change the scope). The ARM writes word by word, and the
+engine starts frames whenever its queue is empty, so a frame of the old table
+could run between the new initial values and the bank switch and leave a stale
+value in a reference slot. The Board machine now frames every update with
+period 0 (no frame starts) and the period again, so it lands between two frames
+as a whole, as in SIM; machine time counts frames, so the pause of a few µs does
+not show. (Second fault in the same place: the coefficient update compared the
+new table with itself and wrote nothing.) `BoardCheck <port> machine` turns a
+potentiometer in REP and compares the next sweep with the model's run.
+
+### 4.10 The outside world (phase 5, 2026-12-13)
+
+Decision D3 for now: **first-order sigma-delta outputs on shield pins**, with an
+RC low-pass at each pin; nothing to buy. A Pmod DAC can be added beside them
+later. Everything sits in the wrapper (`fanacom_top.v`, `fanacom_xadc.v`); the
+engine only gives out what it already has. The wrapper answers engine
+addresses 0xF000..0xF0FF itself, so the ARM program and the protocol are
+unchanged (wrapper version 2.0):
+
+| Address | Write | Read |
+|---|---|---|
+| 0xF000 + n | input An (n = 0..8): [7:0] value slot, [8] on, [31:16] zero code | [15:0] last result, [31:16] results so far |
+| 0xF010 + k | pin k (IO4..IO7): [7:0] a comparator's output slot, [8] on | as written, [16] the pin |
+| 0xF020 + c | | output c (IO0..IO3): [15:0] code |
+
+**Analog inputs A0..A8** (the IDE's analog input elements). The XADC scans the
+nine auxiliary inputs the board brings out in a continuous sequence (25 MHz
+ADC clock, extended settling; with the calibration ten conversions a round,
+measured 62 kS/s per input): A0..A5 at the shield's
+A0..A5 (0..3.3 V at the pin, through the board's divider), A6..A8 at the pairs
+A6/A7, A8/A9, A10/A11 (0..1 V between the two pins). Every result goes into the
+input's value slot through the engine's write queue, so it lands between two
+frames like a host write: Q2.30 = clamp(result − zero code, ±40960) · 2^15.
+With the zero code 0x8000 the whole range is ±1 MU: **A0..A5: 1.65 V at the pin
+= 0 MU, 0 V = −1 MU, 3.3 V = +1 MU.** On the board the analog inputs' knobs
+(their value in SIM) are not used.
+
+**Outputs A..D on IO0..IO3** follow the scope's channels A..D (the capture's
+channel slots): the engine reads the four channels after every frame now, in
+every mode (the capture still decides only after OP frames, as before). Code =
+value × 0.80078 (shift-adds) + 32768, so **±1.25 MU spans 0..3.3 V: 0 MU =
+1.65 V, ±1 MU = 1.65 V ± 1.32 V.** A first-order sigma-delta at 25 MHz makes
+the pin's duty cycle the code. A scope channel that is off points at slot 255, which
+the IDE keeps at 0, so its output stays at 1.65 V (found by the user: with no
+channel set, all outputs showed slot 0). At the pin: 1 kΩ and 10 nF to ground (16 kHz),
+better a second stage of 10 kΩ and 1 nF; the oscilloscope at the capacitor.
+
+**Comparator pins IO4..IO7** show comparators C1..C4: high when the
+comparator's control was ≥ 0 in its last frame.
+
+**Checks.** The AXI testbench (`run_sim.ps1 -Axi`) has the XADC replaced by a
+stand-in with fixed results and checks, after all vectors: an input in its
+slot, the clamp, the DAC codes from the slots' values, the sigma-delta duty
+(ones in 65,536 updates = the code ±1) and a comparator pin against the
+engine's decision. `BoardCheck <port> io` does what can be done with nothing
+wired: every input converts at its rate, its slot holds its result, the DAC
+codes of +1 and −1 are exact, and IO4 follows a comparator switching on a sine.
+The "done when" of phase 5 needs the oscilloscope: the Lorenz attractor in XY
+from outputs A and B, and a real signal from a generator at A0 through a
+patched low-pass filter.
+
+**Results** (2026-12-13). Both testbenches pass (plain at scale 0.2, AXI with
+the outside world at 0.05). The full design meets 200 MHz again: setup slack
++0.008 ns, hold +0.018 ns; 7,736 LUTs, 10,695 flip-flops, 20 DSP48, 54 block
+RAM tiles. On the board: `BoardCheck io` all pass (nine inputs at 62 kS/s each,
+open inputs at 0.005..0.015 V, that is about −1 MU; codes of ±1 exact; IO4 high
+in 151 of 300 reads of a comparator on a sine), and `live` (11 examples
+bit-exact) and `machine` pass as in phase 4.
+
+**On the oscilloscope** (the user, 2026-12-13): the Lorenz attractor in XY from
+outputs A and B through the RC filters, and a generator's sine at A0 through a
+patched low-pass filter: the output on IO1 smaller than the input on IO0 and
+lagging behind it. Phase 5 done.
+## 5. ARM program and protocol
 
 Bare metal on Cortex-A9 core 0:
 
@@ -620,7 +697,7 @@ Each phase is confirmed by the user before the next starts.
 | D0 | Name, repository | working title *FPGA Analog Computer*; public or private | **decided 2026-12-13: FANACOM** (FPGA analog computer), public repository github.com/andiepp/FANACOM |
 | D1 | Standalone or hybrid | (a) own bitstream, ARM program and IDE; (b) inside the dual-core Forth firmware | (a) first, with the engine as a self-contained AXI-Lite block, so phase 8 can add it to the Forth firmware |
 | D2 | Element counts, number formats, lanes | section 3.2 and 4.4 | **decided 2026-12-12:** counts as in 3.2; values Q2.30, coefficients Q5.20, states Q2.46; 2 MAC lanes (measured, phase1-report.md) |
-| D3 | DAC for the oscilloscope | Digilent Pmod DA2 (2 × 12 bit) or two Pmod DA3 (16 bit) on the fast Pmods; a dual parallel high-speed DAC module on the shield; R-2R ladder | decide after checking the datasheets (settling time, rate) in phase 5 |
+| D3 | DAC for the oscilloscope | Digilent Pmod DA2 (2 × 12 bit) or two Pmod DA3 (16 bit) on the fast Pmods; a dual parallel high-speed DAC module on the shield; R-2R ladder; sigma-delta outputs on shield pins with RC filters | **phase 5, 2026-12-13:** sigma-delta outputs on IO0..IO3 with RC filters (nothing to buy, 4.10); a Pmod DAC can be added later |
 | D4 | Host link | serial port with one capture per run; faster serial (to be tested on the board's FTDI); Ethernet | serial for phases 2 to 5, Ethernet in phase 6 |
 | D5 | IDE technology and look | WPF on .NET 10 with the classic symbols | **decided 2026-12-12: classic symbols**; WPF as in the earlier apps |
 | D6 | Integration method, frame rate | Euler, semi-implicit, Heun; 1 MHz or 500 kHz | **decided 2026-12-12:** semi-implicit, 1 µs frame; fallback 2 µs with the same method |
