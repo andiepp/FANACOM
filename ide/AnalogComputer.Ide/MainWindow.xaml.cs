@@ -77,6 +77,7 @@ public partial class MainWindow : Window
         SetView(rack: false);
 
         BuildPalette();
+        BuildLibrary();
         foreach (var ex in ExampleLibrary.All)
         {
             var item = new MenuItem { Header = ex.Title.Replace("_", "__") };
@@ -84,7 +85,7 @@ public partial class MainWindow : Window
             ExamplesMenu.Items.Add(item);
         }
 
-        Load(new PanelDocument { Title = "New patch" }, null, start: false);
+        Load(new PanelDocument { Title = "New patch", Rack = RackPlan.Starter() }, null, start: false);
         timer.Tick += (_, _) => Refresh();
         timer.Start();
         PreviewKeyDown += Window_PreviewKeyDown;
@@ -95,6 +96,8 @@ public partial class MainWindow : Window
     private void Load(PanelDocument d, string? file, bool start)
     {
         loading = true;
+        // every element on a module of the rack; a file without a rack gets one made for it (design 6.9)
+        RackPlan.Complete(d);
         doc = d;
         path = file;
         dirty = false;
@@ -163,8 +166,15 @@ public partial class MainWindow : Window
         rackView = rack;
         PanelScroll.Visibility = rack ? Visibility.Collapsed : Visibility.Visible;
         RackScroll.Visibility = rack ? Visibility.Visible : Visibility.Collapsed;
-        PaletteColumn.Width = new GridLength(rack ? 0 : 190);
-        Drawer.Visibility = rack ? Visibility.Collapsed : Visibility.Visible;
+        // the drawer: the editor's elements, or the rack's library of modules
+        PalettePanel.Visibility = rack ? Visibility.Collapsed : Visibility.Visible;
+        LibraryPanel.Visibility = rack ? Visibility.Visible : Visibility.Collapsed;
+        DrawerCaption.Text = rack ? "LIBRARY" : "MODULES";
+        DrawerHelp.Text = rack
+            ? "Click a module, then click on a row of the rack (Shift keeps placing, Esc stops). Drag a module's plate to move it; right click on it to remove it. Drag from jack to jack to plug a cable; double click pulls it. The wheel turns a dial."
+            : EditorHelp;
+        Panel.Placing = null;
+        Rack.Placing = null;
         PatchKey.IsChecked = !rack;
         RackKey.IsChecked = rack;
         PatchViewItem.IsChecked = !rack;
@@ -340,6 +350,7 @@ public partial class MainWindow : Window
         doc.Wires = d.Wires;
         doc.Scope = d.Scope;
         doc.Run = d.Run;
+        doc.Rack = d.Rack;
         Panel.Document = doc;
         Rack.Document = doc;
         Scope.Settings = doc.Scope;
@@ -458,8 +469,54 @@ public partial class MainWindow : Window
 
     private int placingSign;
 
+    private const string EditorHelp = "Click a module, then click on the panel (Shift keeps placing). Drag from an output to an input to plug a cord. Mouse wheel turns a potentiometer (Shift: fine), double click types a value. Right click for weights, time scale and scope channel; 1 to 4 puts the selected element on a channel. R turns the selected symbol (Shift+R back); drag a cord's segment to move it.";
+
+    private readonly List<(Button Button, RackModuleType Type)> libraryButtons = [];
+
+    /// <summary>The rack's library (design 6.9): a module picked here is placed with the next click on a row.</summary>
+    private void BuildLibrary()
+    {
+        foreach (var type in RackModuleType.Library)
+        {
+            var b = new Button { Style = (Style)FindResource("PaletteButton"), Height = 30 };
+            b.Click += (_, _) =>
+            {
+                Rack.Placing = type;
+                MessageText.Text = $"click on a row of the rack to place: {type.Title.ToLowerInvariant()} ({type.Width} unit{(type.Width == 1 ? "" : "s")})";
+            };
+            LibraryPanel.Children.Add(b);
+            libraryButtons.Add((b, type));
+        }
+    }
+
+    private void UpdateLibrary()
+    {
+        foreach (var (button, type) in libraryButtons)
+        {
+            int left = RackPlan.Left(doc, type);
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition());
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.Children.Add(new TextBlock { Text = type.Title, Foreground = Brushes.Black });
+            var count = new TextBlock
+            {
+                Text = left == int.MaxValue ? "" : $"{left} left",
+                Foreground = left == 0 ? Brushes.Firebrick : Brushes.SlateGray,
+                FontSize = 11,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            Grid.SetColumn(count, 1);
+            grid.Children.Add(count);
+            button.Content = grid;
+            button.IsEnabled = left > 0;
+            button.ToolTip = $"{type.Title}: {type.Width} unit{(type.Width == 1 ? "" : "s")} wide" +
+                (left == int.MaxValue ? "" : $"; {left} of the machine's {ElementType.Of(type.Kind).Count(doc.Capacity)} not on the rack yet");
+        }
+    }
+
     private void UpdatePalette()
     {
+        UpdateLibrary();
         foreach (var (button, type, _) in paletteButtons)
         {
             int free = doc.Free(type);
@@ -783,8 +840,9 @@ public partial class MainWindow : Window
 
     private void New_Click(object sender, RoutedEventArgs e)
     {
+        // a new patch starts from the rack of the one that was open, with nothing in use
         if (ConfirmDiscard())
-            Load(new PanelDocument { Title = "New patch" }, null, start: false);
+            Load(new PanelDocument { Title = "New patch", Rack = RackPlan.Reuse(doc.Rack) }, null, start: false);
     }
 
     private void Open_Click(object sender, RoutedEventArgs e)
@@ -1211,16 +1269,17 @@ public partial class MainWindow : Window
         Undo_Click(this, new RoutedEventArgs());
         Check(doc.Run.TimeScale == 1 && TimeScaleBox.SelectedIndex == 0, "undo time scale");
 
-        // the rack: the same patch as modules and cables
+        // the rack: the same patch as modules and cables (design 6.8), in a rack made for it (6.9)
         Load(ExampleLibrary.HarmonicOscillator(), null, start: true);
         SetView(rack: true);
         {
             var L = Rack.Layout;
             Check(L.Jacks.Select(j => (Math.Round(j.At.X), Math.Round(j.At.Y))).Distinct().Count() == L.Jacks.Count, "rack: every jack in its own place");
             Check(L.Jacks.All(j => new Rect(L.Size).Contains(j.At)), "rack: jacks on the panel");
-            Check(L.Slots.Count(s => s.Type?.Kind == ElementKind.Integrator) == 16 && L.Slots.Count(s => s.Type?.Kind == ElementKind.Potentiometer) == 64
-                  && L.Slots.Count(s => s.Type?.Kind == ElementKind.Summer) == 32, "rack: the whole machine");
+            Check(doc.Elements.Where(e => RackPlan.Modular(e.Kind)).All(e => L.Slot(e.Name) is not null), "rack: every element on a module");
+            Check(doc.Rack!.Rows == 1 && L.Rows.Count == 2 && L.Slots.Count(s => s.Type?.Kind == ElementKind.Integrator) == 2, $"rack: made for the patch ({doc.Rack.Modules.Count} modules)");
             Check(L.Slots.Where(s => s.Type is not null).Select(s => s.Bounds).Distinct().Count() == L.Slots.Count(s => s.Type is not null), "rack: slots apart");
+            Check(L.Slots.All(s => L.Slots.All(o => o == s || !o.Bounds.IntersectsWith(Rect.Inflate(s.Bounds, -1, -1)))), "rack: slots do not overlap");
             int scopeCables = doc.Scope.Channels.Count(c => c is not null);
             Check(Rack.Cables.Count == doc.Wires.Count + scopeCables, $"rack: one cable per cord and channel ({Rack.Cables.Count})");
             Check(Rack.Cables.Where(c => c.Wire is { } w).All(c => c.To == L.Input(c.Wire!.To, c.Wire.Port)!.At && L.OutputsOf(c.Source).Any(o => o.At == c.From)),
@@ -1234,46 +1293,63 @@ public partial class MainWindow : Window
             }
             Rack.Document = doc;
 
-            int elements = doc.Elements.Count, before = undo.Count;
-            // plug I1's output into S20.in2: the summer, not in use yet, comes onto the patch
-            var from = L.OutputsOf("I1")[2].At;
-            var to = Rack.Layout.Input("S20", "in2")!.At;
-            Rack.Down(from, 1);
-            Rack.Up(to);
-            Check(doc.Find("S20") is { } s20 && doc.WireAt("S20", "in2")?.From == "I1", "rack: plugged into an unused summer");
-            Check(doc.Elements.Count == elements + 1 && doc.Elements.Where(e => e.Name != "S20").All(e => !SymbolShape.Bounds(e).IntersectsWith(SymbolShape.Bounds(doc["S20"]))),
+            int elements = doc.Elements.Count, modules = doc.Rack.Modules.Count, before = undo.Count;
+            // a block of summers from the library, placed in the empty row
+            Rack.Placing = RackModuleType.Get("summers4");
+            Rack.Down(new Point(RackLayout.RowRect(1).X + 2.5 * RackLayout.Unit, RackLayout.RowRect(1).Y + 100), 1);
+            var block = doc.Rack.Modules.Count == modules + 1 ? doc.Rack.Modules[^1] : null;
+            Check(block is { Type: "summers4", Row: 1, At: 0 } && block.Elements.SequenceEqual(["S2", "S3", "S4", "S5"]) && Rack.Placing is null,
+                  $"rack: a module placed from the library ({string.Join(",", block?.Elements ?? [])})");
+            string sum = block?.Elements[^1] ?? "S5";
+            // plug I1's output into the summer's in2: the summer, not in use yet, comes onto the patch
+            Rack.Down(Rack.Layout.OutputsOf("I1")[2].At, 1);
+            Rack.Up(Rack.Layout.Input(sum, "in2")!.At);
+            Check(doc.Find(sum) is not null && doc.WireAt(sum, "in2")?.From == "I1", "rack: plugged into an unused summer");
+            Check(doc.Elements.Count == elements + 1 && doc.Elements.Where(e => e.Name != sum).All(e => !SymbolShape.Bounds(e).IntersectsWith(SymbolShape.Bounds(doc[sum]))),
                   "rack: the new symbol goes where the editor has room");
             sim.RunFor(0.01);
             Check(sim.Error is null, $"rack plug: {sim.Error}");
             // the weight tag
-            Rack.Down(RackLayout.WeightTag(Rack.Layout.Input("S20", "in2")!).TopLeft + new Vector(7, 7), 1);
+            Rack.Down(RackLayout.WeightTag(Rack.Layout.Input(sum, "in2")!).TopLeft + new Vector(7, 7), 1);
             Rack.Up(new Point(1, 1));
-            Check(doc.WireAt("S20", "in2")?.Weight == 10, "rack: weight 10 from the tag");
+            Check(doc.WireAt(sum, "in2")?.Weight == 10, "rack: weight 10 from the tag");
             // the summer's output to scope channel D
-            Rack.Down(Rack.Layout.OutputsOf("S20")[0].At, 1);
+            Rack.Down(Rack.Layout.OutputsOf(sum)[0].At, 1);
             Rack.Up(Rack.Layout.Scope(3).At);
-            Check(doc.Scope.Channels[3] == "S20", "rack: on scope channel D");
-            // pull the cable at S20.in2 and drop it nowhere
-            Rack.Down(Rack.Layout.Input("S20", "in2")!.At, 1);
+            Check(doc.Scope.Channels[3] == sum, "rack: on scope channel D");
+            // the block moved by its plate, two units right
+            var plate = Rack.Layout.Boxes.Single(b => b.Module == block).Plate;
+            Rack.Down(new Point(plate.X + 20, plate.Y + 10), 1);
+            Rack.Up(new Point(plate.X + 20 + 2 * RackLayout.Unit, plate.Y + 10));
+            Check(block is { Row: 1, At: 2 } && Rack.Cables.Count == doc.Wires.Count + doc.Scope.Channels.Count(c => c is not null), $"rack: module moved ({block?.Row}, {block?.At})");
+            // pull the cable at in2 and drop it nowhere
+            Rack.Down(Rack.Layout.Input(sum, "in2")!.At, 1);
             Rack.Up(new Point(3, 3));
-            Check(doc.WireAt("S20", "in2") is null, "rack: cable pulled");
+            Check(doc.WireAt(sum, "in2") is null, "rack: cable pulled");
             // the switch of a reference not in use: it comes onto the patch at −1
             Check(doc.Find("R4") is null, "R4 not in use");
             Rack.Down(RackLayout.SignSwitch(Rack.Layout.Slot("R4")!).TopLeft + new Vector(12, 22), 1);
             Check(doc.Find("R4") is { Setting: -1 }, "rack: reference switch");
-            Check(undo.Count == before + 5, $"rack: one undo step each ({undo.Count - before})");
-            for (int i = 0; i < 5; i++)
+            // the block removed with its summer in use
+            Check(block is not null && Rack.RemoveModule(block, ask: false) && doc.Find(sum) is null && doc.Scope.Channels[3] is null, "rack: module removed with its element");
+            Check(undo.Count == before + 8, $"rack: one undo step each ({undo.Count - before})");
+            for (int i = 0; i < 8; i++)
                 Undo_Click(this, new RoutedEventArgs());
-            Check(doc.Find("S20") is null && doc.Find("R4") is null && doc.Elements.Count == elements && doc.Scope.Channels[3] is null, "rack: undone");
-            Check(Rack.Cables.Count == doc.Wires.Count + scopeCables, "rack: cables after undo");
+            Check(doc.Find(sum) is null && doc.Find("R4") is null && doc.Elements.Count == elements && doc.Scope.Channels[3] is null
+                  && doc.Rack!.Modules.Count == modules, "rack: undone");
+            Check(Rack.Cables.Count == doc.Wires.Count + scopeCables && Rack.Layout.Rows.Count == 2, "rack: cables after undo");
+            // a new patch keeps the rack, with nothing in use
+            var types = doc.Rack.Modules.Select(m => m.Type).ToList();
+            New_Click(this, new RoutedEventArgs());
+            Check(doc.Elements.Count == 0 && doc.Rack!.Modules.Select(m => m.Type).SequenceEqual(types), "rack: a new patch starts from the last rack");
         }
         SetView(rack: false);
-
         // the machine is finite: the 17th integrator is refused
         Load(new PanelDocument(), null, start: false);
         for (int i = 0; i < 17; i++)
             Panel.PlaceAt(ElementType.Integrator, new Point(100 + 90 * (i % 8), 100 + 100 * (i / 8)));
         Check(doc.Elements.Count == 16, $"integrators placed: {doc.Elements.Count}");
+        Check(doc.Elements.All(e => doc.Rack?.ModuleOf(e.Name) is not null), "every placed symbol has a module on the rack");
         sim.RunFor(0.01);
         Check(sim.Error is null, $"16 open integrators: {sim.Error}");
 

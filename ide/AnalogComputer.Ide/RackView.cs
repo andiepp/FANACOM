@@ -18,19 +18,34 @@ public sealed record RackSlot(string Element, ElementType? Type, Rect Bounds);
 
 public sealed record RackField(string Title, Rect Bounds, Color Top, Color Bottom);
 
+/// <summary>A module placed in the rack and its place on the panel; its plate (the title strip) moves it.</summary>
+public sealed record RackBox(RackModule Module, Rect Bounds)
+{
+    public Rect Plate => new(Bounds.X, Bounds.Y, Bounds.Width, RackLayout.Header);
+}
+
 /// <summary>
-/// The rack's patch panel (design 6.8): a fixed place for every module of the machine, grouped in coloured
-/// fields as on the classic machines. Each module has its input jacks and three bused output jacks
-/// (potentiometers two); the scope's four channels have a jack each.
+/// The rack's patch panel (design 6.9): a fixed row with the scope's channel jacks and the analog inputs, then
+/// the patch's own rows of modules, 24 units wide, and an empty row below them to place into. Each module has
+/// its input jacks and three bused output jacks per element (potentiometers two).
 /// </summary>
 public sealed class RackLayout
 {
-    public const double SlotWidth = 44, Pitch = 24, AmpHeight = 248, PotHeight = 150, Header = 24, Pad = 6, Gap = 10, Margin = 16;
+    public const double SlotWidth = 44, Pitch = 24, AmpHeight = 248, Header = 24, Pad = 6, Gap = 10, Margin = 16;
     public const double JackRadius = 7.5;
+
+    /// <summary>One rack unit, and the space between two modules.</summary>
+    public const double Unit = 48, ModuleGap = 2;
+
+    public const double RowHeight = Header + AmpHeight + Pad;
 
     public List<RackField> Fields { get; } = [];
     public List<RackSlot> Slots { get; } = [];
     public List<RackJack> Jacks { get; } = [];
+    public List<RackBox> Boxes { get; } = [];
+
+    /// <summary>The patch's rows, the empty one below them included.</summary>
+    public List<Rect> Rows { get; } = [];
     public Size Size { get; private set; }
 
     private readonly Dictionary<string, RackSlot> slotOf = [];
@@ -39,55 +54,89 @@ public sealed class RackLayout
 
     public static int Outputs(ElementKind kind) => kind == ElementKind.Potentiometer ? 2 : 3;
 
+    private static Color C(string s) => Retro.C(s);
+
+    /// <summary>The colours of the classic fields, by kind.</summary>
+    public static (Color Top, Color Bottom) Colors(ElementKind? kind) => kind switch
+    {
+        ElementKind.Integrator => (C("#4A6886"), C("#33506C")),
+        ElementKind.Summer => (C("#5A7444"), C("#425A30")),
+        ElementKind.Potentiometer => (C("#7A6544"), C("#5A4A30")),
+        ElementKind.Multiplier or ElementKind.Function or ElementKind.Comparator => (C("#6E4F6E"), C("#523A52")),
+        ElementKind.Reference or ElementKind.Generator => (C("#55595E"), C("#3A3D41")),
+        ElementKind.Input => (C("#3F6466"), C("#2C4A4C")),
+        _ => (C("#3E444B"), C("#262A2F")),
+    };
+
+    /// <summary>The top of the patch's first row.</summary>
+    public static double RowsTop => Margin + RowHeight + Gap;
+
+    public static Rect RowRect(int row) => new(Margin, RowsTop + row * (RowHeight + Gap), RackSetup.Width * Unit, RowHeight);
+
+    public static Rect ModuleRect(RackModuleType type, int row, int at) =>
+        new(Margin + at * Unit, RowsTop + row * (RowHeight + Gap), type.Width * Unit - ModuleGap, RowHeight);
+
+    /// <summary>The row and unit where a module of this width goes when the mouse holds it at a point (its centre).</summary>
+    public static (int Row, int At) Snap(Point p, int width)
+    {
+        int row = (int)Math.Floor((p.Y - RowsTop) / (RowHeight + Gap));
+        int at = (int)Math.Round((p.X - Margin) / Unit - width / 2.0);
+        return (row, Math.Clamp(at, 0, RackSetup.Width - width));
+    }
+
     public static RackLayout Build(PanelDocument doc)
     {
         var l = new RackLayout();
         var cap = doc.Capacity;
-        int refs = Math.Max(4, doc.Elements.Where(e => e.Kind == ElementKind.Reference).Select(e => e.Number).DefaultIfEmpty(0).Max());
-        static Color C(string s) => Retro.C(s);
-        var amp = (C("#4A6886"), C("#33506C"));
-        var sum = (C("#5A7444"), C("#425A30"));
-        var pot = (C("#7A6544"), C("#5A4A30"));
-        var non = (C("#6E4F6E"), C("#523A52"));
-        var src = (C("#55595E"), C("#3A3D41"));
-        var inp = (C("#3F6466"), C("#2C4A4C"));
-        var sco = (C("#3E444B"), C("#262A2F"));
-        double y = Margin, width = 0;
-        void Row(double height, params (string Title, ElementType? Type, int First, int Count, (Color, Color) Colors)[] fields)
+        // the fixed row: the scope's four channel jacks and the analog inputs
+        double x = Margin;
+        void Field(string title, ElementType? type, int count)
         {
-            double x = Margin;
-            foreach (var f in fields)
+            var (top, bottom) = Colors(type?.Kind);
+            var r = new Rect(x, Margin, count * SlotWidth + 2 * Pad, RowHeight);
+            l.Fields.Add(new RackField(title, r, top, bottom));
+            for (int i = 0; i < count; i++)
             {
-                var r = new Rect(x, y, f.Count * SlotWidth + 2 * Pad, Header + height + Pad);
-                l.Fields.Add(new RackField(f.Title, r, f.Colors.Item1, f.Colors.Item2));
-                for (int i = 0; i < f.Count; i++)
-                {
-                    string name = f.Type is { } t ? t.Prefix + (f.First + i) : PanelPalette.ChannelName(i);
-                    var slot = new RackSlot(f.Type is null ? "" : name, f.Type, new Rect(r.X + Pad + i * SlotWidth, r.Y + Header, SlotWidth, height));
-                    l.Slots.Add(slot);
-                    if (f.Type is null)
-                        l.Add(new RackJack("", name, JackKind.Scope, new Point(slot.Bounds.X + SlotWidth / 2, slot.Bounds.Y + 74), i));
-                    else
-                        l.AddJacks(slot, f.Type);
-                }
-                x = r.Right + Gap;
+                string name = type is { } t ? t.Prefix + (t.FirstNumber + i) : PanelPalette.ChannelName(i);
+                var slot = new RackSlot(type is null ? "" : name, type, new Rect(r.X + Pad + i * SlotWidth, r.Y + Header, SlotWidth, AmpHeight));
+                l.Slots.Add(slot);
+                if (type is null)
+                    l.Add(new RackJack("", name, JackKind.Scope, new Point(slot.Bounds.X + SlotWidth / 2, slot.Bounds.Y + 74), i));
+                else
+                    l.AddJacks(slot, type);
             }
-            width = Math.Max(width, x - Gap + Margin);
-            y += Header + height + Pad + Gap;
+            x = r.Right + Gap;
         }
-        Row(AmpHeight, ("INTEGRATORS", ElementType.Integrator, 1, cap.Integrators, amp), ("MULTIPLIERS", ElementType.Multiplier, 1, cap.Multipliers, non),
-            ("FUNCTIONS", ElementType.Function, 1, cap.Functions, non));
-        Row(AmpHeight, ("SUMMERS  1 – 16", ElementType.Summer, 1, Math.Min(16, cap.Summers), sum), ("COMPARATORS", ElementType.Comparator, 1, cap.Comparators, non),
-            ("REFERENCES", ElementType.Reference, 1, refs, src));
-        Row(AmpHeight, ("SUMMERS  17 – 32", ElementType.Summer, 17, Math.Max(0, cap.Summers - 16), sum), ("GENERATORS", ElementType.Generator, 1, cap.Generators, src),
-            ("ANALOG INPUTS", ElementType.Input, 0, cap.Inputs, inp), ("SCOPE", null, 0, 4, sco));
-        int half = (cap.Potentiometers + 1) / 2;
-        Row(PotHeight, ($"COEFFICIENT POTENTIOMETERS  1 – {half}", ElementType.Potentiometer, 1, half, pot));
-        Row(PotHeight, ($"COEFFICIENT POTENTIOMETERS  {half + 1} – {cap.Potentiometers}", ElementType.Potentiometer, half + 1, cap.Potentiometers - half, pot));
-        l.Size = new Size(width, y - Gap + Margin);
+        Field("SCOPE", null, 4);
+        Field("ANALOG INPUTS", ElementType.Input, cap.Inputs);
+        // the patch's rows
+        var rack = doc.Rack ?? new RackSetup();
+        int rows = rack.Rows + 1;
+        for (int r = 0; r < rows; r++)
+            l.Rows.Add(RowRect(r));
+        foreach (var m in rack.Modules)
+        {
+            var type = m.Kind;
+            var etype = ElementType.Of(type.Kind);
+            var r = ModuleRect(type, m.Row, m.At);
+            var (top, bottom) = Colors(type.Kind);
+            l.Fields.Add(new RackField(type.Plate, r, top, bottom));
+            l.Boxes.Add(new RackBox(m, r));
+            double tier = AmpHeight / type.Tiers;
+            double x0 = r.X + (r.Width - type.Columns * SlotWidth) / 2;
+            for (int i = 0; i < m.Elements.Count; i++)
+            {
+                var slot = new RackSlot(m.Elements[i], etype,
+                    new Rect(x0 + i % type.Columns * SlotWidth, r.Y + Header + i / type.Columns * tier, SlotWidth, tier));   // row by row: P1 P2 / P3 P4
+                l.Slots.Add(slot);
+                l.AddJacks(slot, etype);
+            }
+        }
+        l.Size = new Size(2 * Margin + RackSetup.Width * Unit, RowRect(rows - 1).Bottom + Margin);
         return l;
     }
 
+    public RackBox? BoxAt(Point p) => Boxes.FirstOrDefault(b => b.Bounds.Contains(p));
     private void Add(RackJack j)
     {
         Jacks.Add(j);
@@ -113,9 +162,10 @@ public sealed class RackLayout
         double xin = b.X + (Tagged(type.Kind) ? 28 : SlotWidth / 2), xout = b.X + SlotWidth / 2;
         if (type.Kind == ElementKind.Potentiometer)
         {
-            Add(new RackJack(slot.Element, "in", JackKind.Input, new Point(xout, b.Y + 88), 0));
+            // half a unit's height: the input left, the two bused outputs right of it
+            Add(new RackJack(slot.Element, "in", JackKind.Input, new Point(b.X + 12, b.Y + 101), 0));
             for (int k = 0; k < 2; k++)
-                Add(new RackJack(slot.Element, "out", JackKind.Output, new Point(xout, b.Y + 112 + k * Pitch), k));
+                Add(new RackJack(slot.Element, "out", JackKind.Output, new Point(b.X + 32, b.Y + 90 + k * 22), k));
             return;
         }
         for (int i = 0; i < type.Ports.Length; i++)
@@ -152,7 +202,7 @@ public sealed class RackLayout
 
     public static Point LampOf(RackSlot s) => new(s.Bounds.X + SlotWidth / 2, s.Bounds.Y + 29);
 
-    public static Point DialOf(RackSlot s) => new(s.Bounds.X + SlotWidth / 2, s.Bounds.Y + 38);
+    public static Point DialOf(RackSlot s) => new(s.Bounds.X + SlotWidth / 2, s.Bounds.Y + 36);
 }
 
 /// <summary>A patch cable on the rack: a cord of the patch, or a scope channel's lead (Wire null, Channel 0..3).</summary>
@@ -171,7 +221,7 @@ public sealed class RackView : FrameworkElement
     private DrawingGroup? panel;
     private bool stale = true;
 
-    private enum DragMode { None, FromOutput, ToInput, ToScope }
+    private enum DragMode { None, FromOutput, ToInput, ToScope, Module }
     private DragMode drag;
     private string? dragSource;
     private (string Element, string Port) dragTarget;
@@ -180,6 +230,9 @@ public sealed class RackView : FrameworkElement
     private Point mouse;
     private RackJack? hoverJack;
     private string? probed;
+    private RackModuleType? placing;
+    private RackModule? moving;
+    private Vector grab;
 
     public RackView()
     {
@@ -195,6 +248,7 @@ public sealed class RackView : FrameworkElement
         get => document;
         set
         {
+            RackPlan.Complete(value);
             document = value;
             Rebuild();
         }
@@ -208,6 +262,19 @@ public sealed class RackView : FrameworkElement
             snapshot = value;
             if (IsVisible)
                 InvalidateVisual();
+        }
+    }
+
+    /// <summary>A module picked in the library: the next click on a row places it (Shift keeps placing, Esc stops).</summary>
+    public RackModuleType? Placing
+    {
+        get => placing;
+        set
+        {
+            placing = value;
+            if (value is not null)
+                Focus();
+            InvalidateVisual();
         }
     }
 
@@ -387,6 +454,20 @@ public sealed class RackView : FrameworkElement
                 PathOf(dragAnchor, mouse));
             Retro.Plug(dc, mouse, color);
         }
+        RackModuleType? ghost = placing ?? (drag == DragMode.Module ? moving?.Kind : null);
+        if (ghost is not null && IsMouseOver)
+        {
+            var (row, at) = drag == DragMode.Module && moving is { } m ? MovedTo(m, mouse) : RackLayout.Snap(mouse, ghost.Width);
+            bool fits = row >= 0 && row <= (document.Rack?.Rows ?? 0) && (document.Rack ?? new RackSetup()).Fits(ghost.Width, row, at, moving);
+            if (row >= 0)
+            {
+                var r = RackLayout.ModuleRect(ghost, row, at);
+                var c = fits ? Retro.C("#7CFC9A") : Retro.C("#FF6B5B");
+                dc.DrawRoundedRectangle(Retro.Solid(Retro.Alpha(c, 0.18)), Retro.Pen(c, 2), r, 6, 6);
+                var label = Retro.Text(ghost.Title, 13, c, Dip);
+                dc.DrawText(label, new Point(r.X + (r.Width - label.Width) / 2, r.Y + 4));
+            }
+        }
         if (hoverJack is { } h)
             dc.DrawEllipse(null, Retro.Pen(Retro.C("#FFD27A"), 1.6), h.At, RackLayout.JackRadius + 3, RackLayout.JackRadius + 3);
     }
@@ -431,6 +512,22 @@ public sealed class RackView : FrameworkElement
             dc.DrawRectangle(Retro.Vertical(Retro.C("#2B2F33"), Retro.C("#1A1C1F")), null, new Rect(size));
             foreach (var p in new[] { new Point(7, 7), new Point(size.Width - 7, 7), new Point(7, size.Height - 7), new Point(size.Width - 7, size.Height - 7) })
                 Retro.Screw(dc, p);
+            // the rails of the patch's rows, with a hole per unit; the empty row below says what it is for
+            foreach (var row in layout.Rows)
+            {
+                Retro.Recess(dc, row, Retro.C("#15171A"), 4);
+                foreach (double ry in new[] { row.Y + 6, row.Bottom - 6 })
+                    for (int u = 0; u < RackSetup.Width; u++)
+                        dc.DrawEllipse(Retro.Solid(Retro.C("#0B0C0E")), Retro.Pen(Retro.Alpha(Colors.White, 0.06), 0.8),
+                            new Point(row.X + (u + 0.5) * RackLayout.Unit, ry), 2.2, 2.2);
+            }
+            if (layout.Rows.Count > 0)
+            {
+                var last = layout.Rows[^1];
+                var hint = Retro.Text(document.Rack is { Modules.Count: > 0 } ? "room for more modules: pick one in the library on the left" : "an empty rack: pick modules in the library on the left",
+                    13, Retro.Alpha(Cream, 0.35), dip);
+                dc.DrawText(hint, new Point(last.X + (last.Width - hint.Width) / 2, last.Y + (last.Height - hint.Height) / 2));
+            }
             foreach (var f in layout.Fields)
             {
                 Retro.Plate(dc, f.Bounds, f.Top, f.Bottom, 6);
@@ -585,12 +682,12 @@ public sealed class RackView : FrameworkElement
             {
                 // a ten-turn dial and its counter
                 double a = el?.Setting ?? 0;
-                Retro.Knob(dc, RackLayout.DialOf(slot), 14, a * 3600 % 360);
-                var win = new Rect(b.X + 3, b.Y + 56, b.Width - 6, 17);
+                Retro.Knob(dc, RackLayout.DialOf(slot), 12, a * 3600 % 360);
+                var win = new Rect(b.X + 3, b.Y + 51, b.Width - 6, 16);
                 Retro.Recess(dc, win, Retro.C("#101214"), 2);
                 Center(el is null ? "-----" : a.ToString("0.000", CultureInfo.InvariantCulture), 11, Retro.C("#F3F0E6"), win.Y + 1.5, Retro.Mono);
                 if (el?.Label is { } label && !string.IsNullOrWhiteSpace(label))
-                    Center(label.Length > 8 ? label[..8] : label, 9, Retro.Alpha(Cream, 0.75), b.Bottom - 2);
+                    Center(label.Length > 8 ? label[..8] : label, 9, Retro.Alpha(Cream, 0.75), b.Y + 67);
                 break;
             }
         }
@@ -650,7 +747,20 @@ public sealed class RackView : FrameworkElement
     {
         Update();
         mouse = p;
-        if (layout.JackAt(p) is { } j)
+        if (placing is { } type)
+        {
+            PlaceAt(type, p);
+            if ((Keyboard.Modifiers & ModifierKeys.Shift) == 0)
+                Placing = null;
+            return;
+        }
+        if (layout.Boxes.FirstOrDefault(b => b.Plate.Contains(p)) is { } box)
+        {
+            moving = box.Module;
+            grab = p - box.Bounds.TopLeft;
+            Start(DragMode.Module, null, p);
+            return;
+        }        if (layout.JackAt(p) is { } j)
         {
             switch (j.Kind)
             {
@@ -740,6 +850,51 @@ public sealed class RackView : FrameworkElement
         }
     }
 
+    private (int Row, int At) MovedTo(RackModule m, Point p)
+    {
+        var centre = p - grab + new Vector(m.Kind.Width * RackLayout.Unit / 2, RackLayout.RowHeight / 2);
+        return RackLayout.Snap(centre, m.Kind.Width);
+    }
+
+    private void PlaceAt(RackModuleType type, Point p)
+    {
+        var (row, at) = RackLayout.Snap(p, type.Width);
+        PlaceModule(type.Id, row, at);
+    }
+
+    /// <summary>Places a module from the library at a row and unit (the mouse, or the self-test); null if it does not fit.</summary>
+    public RackModule? PlaceModule(string typeId, int row, int at)
+    {
+        var type = RackModuleType.Get(typeId);
+        if (row < 0 || document.Rack is { } r && !r.Fits(type.Width, row, at) || row > (document.Rack?.Rows ?? 0))
+        {
+            Message?.Invoke("no room for the module there: place it on a free part of a row");
+            return null;
+        }
+        if (RackPlan.Left(document, type) <= 0)
+        {
+            Message?.Invoke($"every {ElementType.Of(type.Kind).Title.ToLowerInvariant()} of the machine is already on the rack");
+            return null;
+        }
+        RackModule? placed = null;
+        Change(() => placed = RackPlan.Place(document, typeId, row, at));
+        Message?.Invoke($"{type.Title}: {string.Join(", ", placed!.Elements)}");
+        return placed;
+    }
+
+    /// <summary>Removes a module; one whose elements are in use goes with them and their cables (asked first, unless told).</summary>
+    public bool RemoveModule(RackModule m, bool ask = true)
+    {
+        var used = m.Elements.Where(n => document.Find(n) is not null).ToList();
+        if (used.Count > 0 && ask && MessageBox.Show(Window.GetWindow(this)!,
+                $"{string.Join(", ", used)} {(used.Count == 1 ? "is" : "are")} in use. Remove the module with {(used.Count == 1 ? "it" : "them")} and {(used.Count == 1 ? "its" : "their")} cables?",
+                "Remove module", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK)
+            return false;
+        Change(() => RackPlan.Remove(document, m));
+        Message?.Invoke($"{m.Kind.Title} removed{(used.Count > 0 ? $", with {string.Join(", ", used)}" : "")}");
+        return true;
+    }
+
     private void Start(DragMode mode, string? source, Point anchor)
     {
         drag = mode;
@@ -755,6 +910,22 @@ public sealed class RackView : FrameworkElement
         var j = layout.JackAt(p);
         switch (drag)
         {
+            case DragMode.Module when moving is { } m:
+            {
+                var (row, at) = MovedTo(m, p);
+                if (row == m.Row && at == m.At)
+                    break;
+                if (document.Rack is { } rack && rack.Fits(m.Kind.Width, row, at, m))
+                {
+                    Change(() => RackPlan.Move(document, m, row, at));
+                    Message?.Invoke($"{m.Kind.Title} moved");
+                }
+                else
+                {
+                    Message?.Invoke("no room for the module there");
+                }
+                break;
+            }
             case DragMode.FromOutput when dragSource is { } src:
                 if (j is { Kind: JackKind.Input or JackKind.InitialCondition })
                     Plug(src, j.Element, j.Port);
@@ -770,6 +941,7 @@ public sealed class RackView : FrameworkElement
         }
         drag = DragMode.None;
         dragSource = null;
+        moving = null;
         InvalidateVisual();
     }
 
@@ -817,9 +989,15 @@ public sealed class RackView : FrameworkElement
             probed = name;
             Probe?.Invoke(name);
         }
-        Cursor = drag != DragMode.None ? Cursors.Cross : j is not null ? Cursors.Hand : null;
+        var plate = drag == DragMode.None && placing is null ? layout.Boxes.FirstOrDefault(b => b.Plate.Contains(mouse)) : null;
+        if (plate is not null && j is null && hoverPlate != plate.Module)
+            Message?.Invoke($"{plate.Module.Kind.Title} ({string.Join(", ", plate.Module.Elements)}): drag its plate to move it, right click to remove it");
+        hoverPlate = plate?.Module;
+        Cursor = drag == DragMode.Module || plate is not null ? Cursors.SizeAll : placing is not null || drag != DragMode.None ? Cursors.Cross : j is not null ? Cursors.Hand : null;
         InvalidateVisual();
     }
+
+    private RackModule? hoverPlate;
 
     private string JackText(RackJack j) => j.Kind switch
     {
@@ -873,8 +1051,21 @@ public sealed class RackView : FrameworkElement
                 menu.Items.Add(item);
             }
         }
-        else if (layout.SlotAt(p) is { Type: not null } slot && document.Find(slot.Element) is { } el)
-            menu = Editor?.ElementMenu(el, rack: true);
+        else
+        {
+            // an element in use: its menu; a module's plate or an element not in use: the module's menu
+            var box = layout.BoxAt(p);
+            var el = layout.SlotAt(p) is { Type: not null } slot ? document.Find(slot.Element) : null;
+            if (el is not null && !(box?.Plate.Contains(p) ?? false))
+                menu = Editor?.ElementMenu(el, rack: true);
+            else if (box is not null)
+            {
+                menu = new ContextMenu();
+                var item = new MenuItem { Header = $"_Remove module {box.Module.Kind.Title.ToLowerInvariant()} ({string.Join(", ", box.Module.Elements)})" };
+                item.Click += (_, _) => RemoveModule(box.Module);
+                menu.Items.Add(item);
+            }
+        }
         if (menu is not null)
         {
             menu.PlacementTarget = this;
@@ -885,9 +1076,17 @@ public sealed class RackView : FrameworkElement
 
     protected override void OnKeyDown(KeyEventArgs e)
     {
+        if (e.Key == Key.Escape && placing is not null)
+        {
+            Placing = null;
+            Message?.Invoke("placing stopped");
+            e.Handled = true;
+            return;
+        }
         if (e.Key == Key.Escape && drag != DragMode.None)
         {
             drag = DragMode.None;
+            moving = null;
             ReleaseMouseCapture();
             InvalidateVisual();
             e.Handled = true;

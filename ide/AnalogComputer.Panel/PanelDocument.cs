@@ -141,6 +141,9 @@ public sealed class PanelDocument
     public ScopeSettings Scope { get; set; } = new();
     public RunSettings Run { get; set; } = new();
 
+    /// <summary>The rack of the patch (design 6.9); null until the IDE makes one (an older file has none).</summary>
+    public RackSetup? Rack { get; set; }
+
     public Capacity Capacity { get; } = Capacity.Default;
 
     public PanelElement? Find(string name) => Elements.FirstOrDefault(e => e.Name == name);
@@ -193,6 +196,9 @@ public sealed class PanelDocument
             Function = type.Kind == ElementKind.Function ? Functions.All[0].Name : null,
         };
         Elements.Add(e);
+        // the rack never limits the patch: an element on no module gets one
+        if (Rack is not null && RackPlan.Modular(e.Kind) && Rack.ModuleOf(e.Name) is null)
+            RackPlan.Complete(this);
         return e;
     }
 

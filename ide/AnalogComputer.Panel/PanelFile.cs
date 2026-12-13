@@ -31,6 +31,7 @@ public static class PanelFile
         public List<Wire> Wires { get; set; } = [];
         public ScopeSettings Scope { get; set; } = new();
         public RunSettings Run { get; set; } = new();
+        public List<RackModule>? Rack { get; set; }
     }
 
     private sealed class ElementDto
@@ -71,6 +72,7 @@ public static class PanelFile
             Wires = doc.Wires,
             Scope = doc.Scope,
             Run = doc.Run,
+            Rack = doc.Rack?.Modules,
         };
         return JsonSerializer.Serialize(content, Options);
     }
@@ -118,6 +120,24 @@ public static class PanelFile
             if (doc.Find(w.From) is null || doc.Find(w.To) is null)
                 throw new PatchException($"a cord from {w.From} to {w.To}: no such element");
             doc.Connect(w.From, w.To, w.Port, w.Weight).Route = w.Route is { Count: > 0 } r ? [.. r] : null;
+        }
+        if (c.Rack is { } modules)
+        {
+            var rack = new RackSetup();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var m in modules)
+            {
+                var type = RackModuleType.Get(m.Type);
+                var prefix = ElementType.Of(type.Kind).Prefix;
+                if (m.Elements.Count > type.Count || m.Elements.Any(n => !n.StartsWith(prefix, StringComparison.Ordinal) || !int.TryParse(n.AsSpan(prefix.Length), out _)))
+                    throw new PatchException($"rack module {m.Type}: its elements do not fit it");
+                if (m.Elements.Any(n => !seen.Add(n)))
+                    throw new PatchException($"rack: an element is on two modules");
+                if (!rack.Fits(type.Width, m.Row, m.At))
+                    throw new PatchException($"rack module {m.Type} at row {m.Row}, unit {m.At}: no room");
+                rack.Modules.Add(m);
+            }
+            doc.Rack = rack;
         }
         return doc;
     }

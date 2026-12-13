@@ -292,10 +292,13 @@
                     <DropShadowEffect Color="#0B1A2A" ShadowDepth="3" Direction="270" BlurRadius="8" Opacity="0.3" />
                 </Border.Effect>
                 <DockPanel>
-                    <TextBlock DockPanel.Dock="Top" Style="{StaticResource Caption}" Text="MODULES" Margin="2,0,0,6" />
-                    <TextBlock DockPanel.Dock="Bottom" TextWrapping="Wrap" Foreground="#3E4955" FontSize="11.5" Margin="2,8,0,0"
+                    <TextBlock DockPanel.Dock="Top" x:Name="DrawerCaption" Style="{StaticResource Caption}" Text="MODULES" Margin="2,0,0,6" />
+                    <TextBlock DockPanel.Dock="Bottom" x:Name="DrawerHelp" TextWrapping="Wrap" Foreground="#3E4955" FontSize="11.5" Margin="2,8,0,0"
                                Text="Click a module, then click on the panel (Shift keeps placing). Drag from an output to an input to plug a cord. Mouse wheel turns a potentiometer (Shift: fine), double click types a value. Right click for weights, time scale and scope channel; 1 to 4 puts the selected element on a channel. R turns the selected symbol (Shift+R back); drag a cord's segment to move it." />
-                    <StackPanel x:Name="PalettePanel" />
+                    <Grid>
+                        <StackPanel x:Name="PalettePanel" />
+                        <StackPanel x:Name="LibraryPanel" Visibility="Collapsed" />
+                    </Grid>
                 </DockPanel>
             </Border>
 

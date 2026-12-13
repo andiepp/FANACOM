@@ -716,6 +716,61 @@ The design is original: no maker's names, marks or panel layouts are copied.
   dial; a module's name puts it on the voltmeter; right click gives the same
   menus as in the editor (without typing in place and turning).
 
+### 6.9 The configurable rack (D10, after release 1.0)
+
+The rack of 6.8 shows every module the machine has, about 1,300 × 720
+units, most of it dimmed. D10 makes it a rack the user fills.
+
+- **Rack and rows.** An empty rack of rows, each 24 units wide (one unit =
+  48 px: a module column of 44 px and the gap between modules) and 248 high (the amplifier height), like the
+  rails of a 19-inch rack. Rows grow as needed; there is always one empty
+  row at the bottom to place into.
+- **Fixed section.** The top row is not the user's: the scope's four channel
+  jacks (outputs IO0..IO3 on the board) and the analog inputs A0..A8. The
+  board support package (6.10) adds the board's switches, buttons and LEDs
+  there.
+- **Library.** A drawer on the left of the rack view (where the editor has its
+  palette) lists the modules, each with its width and how many of its
+  elements are left (not on any module of the rack):
+
+  | Module | Width | Holds |
+  |---|---|---|
+  | Integrator, 4 integrators | 1, 4 | I |
+  | Summer, 4 summers | 1, 4 | S |
+  | 4 potentiometers, 8 potentiometers | 2, 4 | P, two above each other per unit |
+  | Multiplier, 4 multipliers | 1, 4 | M |
+  | Function generator | 1 | F |
+  | Comparator | 1 | C |
+  | Signal generator | 1 | G |
+  | 4 references | 4 | R |
+
+- **Placing.** Drag a module from the drawer onto a row; it snaps to the unit
+  and does not overlap. It takes the lowest element numbers that are on no
+  module yet (a second "4 integrators" holds I5..I8). Its elements are dimmed
+  until the patch uses them, as now. A module's plate (its name strip) drags
+  it to another place; right click: Remove module. A module whose elements
+  are in use is removed only with them and their cables, after asking; Undo
+  brings it all back.
+- **The rack never limits the patch.** Placing a symbol in the editor whose
+  element is on no module adds a single module for it in the first free
+  place; opening a patch does the same for its elements.
+- **Saved with each patch** (decided by the user): the file gets a `rack`
+  entry, a list of modules with row, unit and element names. A patch file
+  without one (older files, the examples) gets a compact rack made for it:
+  its elements in blocks, in the order of the fields of 6.8. **File → New**
+  starts from the rack of the patch that was open, with nothing in use.
+- The engine, the board and SIM are unchanged; the rack is only a view and
+  part of the patch file.
+
+**Built** (2026-12-13, IDE 1.1.0): `RackSetup`, `RackModule`, `RackModuleType`
+and `RackPlan` in the panel library (`Rack.cs`), the `rack` entry in the patch
+file, the layout and the library drawer in the IDE. Potentiometer blocks hold
+their elements row by row (P1 P2 / P3 P4), half a row high each. A module
+moved onto a row below the others closes up the empty rows between. Unit
+tests (`RackTests`: every example's compact rack, names, places, moving,
+removing, the file, a new patch) and the IDE self-test (placing from the
+library, plugging, moving by the plate, removing in use, undo of all, a new
+patch) pass.
 ## 7. Verification
 
 - **C# engine:** unit tests per element (limits, overload, ordering, modes);

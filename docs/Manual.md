@@ -1,6 +1,6 @@
 # FANACOM — the FPGA analog computer
 
-**User manual, version 1.0**
+**User manual, version 1.1**
 
 Dr. Andreas Eppinger
 
@@ -251,11 +251,45 @@ Equations tab show exactly this.
 
 ## 8. The rack
 
-![The rack view of the same patch](images/rack.png)
+![The rack view of the damped mass-spring system](images/rack.png)
 
-The rack is the same patch as the machine itself: every module in its place,
-in coloured fields, with banana jacks and cables. A change in the rack is a
-change in the patch editor and the other way round, with one undo history.
+The rack is the same patch as a machine of modules with banana jacks and
+cables. A change in the rack is a change in the patch editor and the other
+way round, with one undo history. The rack is saved with the patch.
+
+### 8.1 Building the rack
+
+The rack has rows of 24 units, like the rails of a 19-inch rack. The **top
+row is fixed**: the scope's four channel jacks (on the board the outputs
+IO0 … IO3) and the analog inputs A0 … A8. Below it are the patch's rows,
+and always one empty row to place into.
+
+The drawer on the left is the **library**:
+
+| Module | Width (units) |
+|---|---|
+| Integrator, 4 integrators | 1, 4 |
+| Summer, 4 summers | 1, 4 |
+| 4 potentiometers, 8 potentiometers (two above each other) | 2, 4 |
+| Multiplier, 4 multipliers | 1, 4 |
+| Function generator, comparator, signal generator | 1 each |
+| 4 references | 4 |
+
+- **Place:** click a module in the library, then click on a row. It takes the
+  lowest numbers that are on no module yet (a second "4 integrators" holds
+  I5 … I8). Shift keeps placing; Esc stops. Each entry shows how many of
+  the machine's elements are left for new modules.
+- **Move:** drag a module by its plate (the coloured title strip).
+- **Remove:** right click on the plate → Remove module. A module whose
+  elements are in use is removed together with them and their cables, after
+  asking; Undo brings it all back.
+
+The rack never limits the patch: placing a symbol in the patch editor whose
+element is on no module adds a module for it. A patch saved without a rack
+(an older file, the examples) gets a compact rack made for it. **File →
+New** starts from the rack of the patch that was open, with nothing in use.
+
+### 8.2 Patching on the rack
 
 - **Jacks:** red collars are outputs (three bused jacks per module, two for a
   potentiometer; more cables stack on them), black inputs, yellow IC, and the
@@ -266,11 +300,11 @@ change in the patch editor and the other way round, with one undo history.
 - **Potentiometers:** ten-turn dials with counters; the mouse wheel turns them.
 - **References:** click the switch for +1 or −1.
 - **Voltmeter:** click a module's name to put it on the voltmeter.
-- **Right click** on a module gives the same menu as in the patch editor.
+- **Right click** on an element in use gives the same menu as in the patch
+  editor.
 
-A dimmed module is not in use. Plugging a cable into it puts it on the patch,
-and its symbol appears in the patch editor where there is room.
-
+An element not in use is dimmed. Plugging a cable into it puts it on the
+patch, and its symbol appears in the patch editor where there is room.
 ## 9. The board
 
 ### 9.1 Loading FANACOM onto the board
