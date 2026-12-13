@@ -7,8 +7,11 @@ namespace AnalogComputer.Panel;
 
 /// <summary>
 /// The board as the IDE's machine (design 5, phase 4): the FPGA engine on the Arty Z7-20, reached over
-/// the ARM program's serial protocol. The engine runs in real time from its own clock (1 µs or 2 µs
-/// frames); the PC only sends changes and reads the display about 20 times a second, in one command.
+/// the ARM program's serial protocol, or the serial engine on the MAX1000 (design 4.12), whose logic
+/// speaks the same protocol. The engine runs in real time from its own clock (frames of 1 or 2 µs on the
+/// Arty, 2, 5 or 10 µs on the MAX1000); the PC only sends changes and reads the display about 20 times a
+/// second, in one command. The board's profile (from its hello) sets the image, the outside world's
+/// registers and the capture.
 /// The scope's sweeps come from the engine's capture unit, sample for sample what the engine computed;
 /// in manual OP with sweeps of 50 ms or more from the stream (design 4.11), without gaps, built on the
 /// PC as SIM builds them.
@@ -29,7 +32,8 @@ public sealed class Board : IMachine
     private Table? boardTable;           // the table the engine runs
     private int bank;
     private readonly int[] channelSlot = [-1, -1, -1, -1];
-    private int zeroSlot = H.ZeroSlot;
+    private readonly BoardProfile profile;
+    private int zeroSlot;
     private string?[] channels = new string?[4];
     private RunMode runMode = RunMode.Manual;
     private RunSettings run = new();
@@ -60,7 +64,9 @@ public sealed class Board : IMachine
     {
         this.link = link;
         Port = port;
-        Name = $"BOARD · {port}";
+        profile = link.Info?.Profile ?? BoardProfile.ArtyZ7;
+        zeroSlot = profile.ZeroSlot;
+        Name = profile.Engine == EngineKind.Serial ? $"BOARD MAX1000 · {port}" : $"BOARD · {port}";
         thread = new Thread(Loop) { IsBackground = true, Name = "BOARD" };
         thread.Start();
     }
@@ -115,6 +121,9 @@ public sealed class Board : IMachine
     /// <summary>The serial port the board is on.</summary>
     public string Port { get; }
     public BoardInfo? Info => link.Info;
+
+    /// <summary>The board's profile (design 4.12): the Arty Z7-20 or the MAX1000.</summary>
+    public BoardProfile Profile => profile;
 
     /// <summary>Reads engine or outside-world registers (low words) on the board's thread, between polls.</summary>
     public Task<uint[]> ReadAsync(int address, int count)
@@ -171,10 +180,10 @@ public sealed class Board : IMachine
     public long StreamLost { get; private set; }
 
     /// <summary>The board has the outside world (design 4.10): XADC inputs, DAC outputs, comparator pins.</summary>
-    public bool OutsideWorld => link.Info is { } i && i.WrapperVersion >= H.OutsideWorldVersion;
+    public bool OutsideWorld => link.Info is { } i && (i.Profile.Engine == EngineKind.Serial || i.WrapperVersion >= H.OutsideWorldVersion);
 
     /// <summary>The board reads its switches and buttons and drives its RGB LEDs itself (design 6.11).</summary>
-    public bool BoardSupport => link.Info is { } i && i.WrapperVersion >= H.BoardSupportVersion;
+    public bool BoardSupport => link.Info is { } i && (i.Profile.Engine == EngineKind.Serial || i.WrapperVersion >= H.BoardSupportVersion);
     public Snapshot? Latest => latest;
     public string? Error { get; private set; }
     public Table? Table { get; private set; }
@@ -196,8 +205,8 @@ public sealed class Board : IMachine
         var inputs = doc.Elements.Where(e => e.Kind == ElementKind.Input).Select(e => (e.Name, e.Setting)).ToArray();
         // the board support package: switches and buttons by their wrapper index, LED colours and their sources
         var keys = doc.Elements.Where(e => Panel.BoardSupport.IsKey(e.Kind))
-            .Select(e => (e.Name, Index: Panel.BoardSupport.KeyIndex(e), Negative: e.OffValue < 0, Value: Panel.BoardSupport.KeyValue(e))).ToArray();
-        var colours = doc.Wires.Where(w => doc.Find(w.To) is { Kind: ElementKind.Led })
+            .Select(e => (e.Name, Index: Panel.BoardSupport.KeyIndex(e, profile), Negative: e.OffValue < 0, Value: Panel.BoardSupport.KeyValue(e))).ToArray();
+        var colours = doc.Wires.Where(w => doc.Find(w.To) is { } light && Panel.BoardSupport.IsLight(light.Kind))
             .Select(w => (Index: Panel.BoardSupport.ColourIndex(doc[w.To], w.Port), Source: w.From)).ToArray();
         bool halt = doc.Run.HaltOnOverload;
         if (table is null)
@@ -215,11 +224,11 @@ public sealed class Board : IMachine
             if (boardTable is null)
             {
                 bank = 0;
-                writes.AddRange(H.Load(table, 0));
+                writes.AddRange(profile.Load(table, 0));
                 writes.AddRange(H.InitialValues(table));
                 writes.Add(new(H.ClearStates, 0xFFFFF));
                 writes.Add(new(H.Bank, 0));
-                writes.Add(new(H.Period, (ulong)H.PeriodClocks(table)));
+                writes.Add(new(H.Period, (ulong)profile.PeriodClocks(table)));
                 writes.Add(new(H.Mode, (ulong)Mode.IC));
             }
             else
@@ -231,12 +240,12 @@ public sealed class Board : IMachine
                 if (old is not null && Simulator.SameStructure(old, table) && Simulator.SameStructure(boardTable, table))
                 {
                     // the words that differ from the table on the board (a turned potentiometer)
-                    writes.AddRange(H.Coefficients(boardTable, [.. table.Terms.Select(t => t.Coefficient)], bank));
+                    writes.AddRange(profile.Coefficients(boardTable, [.. table.Terms.Select(t => t.Coefficient)], bank));
                 }
                 else
                 {
                     // the new table into the other bank (frames go on in the live one), then values and switch
-                    link.WriteAll(H.Load(table, 1 - bank));
+                    link.WriteAll(profile.Load(table, 1 - bank));
                     bank = 1 - bank;
                     writes.AddRange(H.InitialValues(table));
                     writes.Add(new(H.Bank, (ulong)bank));
@@ -244,10 +253,10 @@ public sealed class Board : IMachine
             }
             if (OutsideWorld)
             {
-                // the analog inputs come from the XADC (A0..A8), the comparators C1..C4 drive pins IO4..IO7
-                for (int n = 0; n < H.AnalogInputs; n++)
+                // the analog inputs come from the ADC (Arty A0..A8, MAX1000 A0..A7), the comparators drive pins
+                for (int n = 0; n < profile.AnalogInputs; n++)
                     writes.Add(new(H.InputMap + n, table.HasSlot($"A{n}") ? H.InputWord(table.SlotOf($"A{n}"), true) : 0));
-                for (int k = 0; k < H.ComparatorPins; k++)
+                for (int k = 0; k < profile.ComparatorPins; k++)
                     writes.Add(new(H.PinMap + k, table.HasSlot($"C{k + 1}") ? H.PinWord(table.SlotOf($"C{k + 1}"), true) : 0));
             }
             else
@@ -260,10 +269,10 @@ public sealed class Board : IMachine
             if (BoardSupport)
             {
                 // the board writes its switches and buttons into their slots and lights the LEDs (design 6.11)
-                for (int k = 0; k < H.Keys; k++)
+                for (int k = 0; k < profile.KeyMaps; k++)
                     writes.Add(new(H.KeyMap + k, keys.FirstOrDefault(x => x.Index == k) is { Name: not null } key && table.HasSlot(key.Name)
                         ? H.KeyWord(table.SlotOf(key.Name), true, key.Negative) : 0));
-                for (int j = 0; j < H.LedColours; j++)
+                for (int j = 0; j < profile.LedMaps; j++)
                     writes.Add(new(H.LedMap + j, colours.FirstOrDefault(x => x.Index == j) is { Source: not null } c && table.HasSlot(c.Source)
                         ? H.LedWord(table.SlotOf(c.Source), true) : 0));
             }
@@ -272,10 +281,10 @@ public sealed class Board : IMachine
                     if (table.HasSlot(key.Name))
                         writes.Add(new(H.Value + table.SlotOf(key.Name), (ulong)table.Formats.ToValue(key.Value) & 0xFFFF_FFFF));
             // a channel that is off reads a slot no element writes, kept at 0 (its output stays at 1.65 V)
-            zeroSlot = table.SlotNames.Length < H.MaxSlots ? H.ZeroSlot : 0;
+            zeroSlot = table.SlotNames.Length < profile.MaxSlots ? profile.ZeroSlot : 0;
             writes.Add(new(H.Value + zeroSlot, 0));
             if (boardTable is not null)
-                writes.Add(new(H.Period, (ulong)H.PeriodClocks(table)));
+                writes.Add(new(H.Period, (ulong)profile.PeriodClocks(table)));
             link.WriteAll(writes);
             boardTable = table;
             for (int ch = 0; ch < 4; ch++)
@@ -348,7 +357,7 @@ public sealed class Board : IMachine
         long sweepFrames = Math.Max(2, (long)Math.Round(SweepLength * Rate));
         capDecimation = Math.Max(1, (sweepFrames + SweepPoints - 1) / SweepPoints);
         // samples at the sweep's frames 1, 1 + decimation, ... up to its last frame (not into the next run)
-        capLength = (int)Math.Min(H.CaptureSamples, (sweepFrames - 1) / capDecimation + 1);
+        capLength = (int)Math.Min(profile.CaptureSamples, (sweepFrames - 1) / capDecimation + 1);
         capTimeout = mode == CaptureModel.OnRisingA ? sweepFrames : 0;     // as the scope's AUTO trigger
         capMode = mode;
         capHave = 0;

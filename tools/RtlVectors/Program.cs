@@ -2,9 +2,11 @@
 // register writes that load the table and the model's results after every frame. The testbench
 // (fpga/sim/tb_engine.sv) replays the writes and compares bit for bit.
 //
-//   dotnet run --project tools/RtlVectors [frames-scale]
+//   dotnet run --project tools/RtlVectors [frames-scale] [--serial]
 //
-// Also writes fpga/rtl/ac_sine_table.svh, the generators' sine ROM, from the model's table.
+// --serial writes the vectors of the entry board's serial engine (fpga/rtl/ac_serial.sv, design 4.12)
+// into fpga/sim/vectors_serial: the patches sized for its small machine, its table words and the clocks
+// of every frame. Also writes fpga/rtl/ac_sine_table.svh, the generators' sine ROM, from the model's table.
 
 using System.Globalization;
 using AnalogComputer.Engine;
@@ -12,8 +14,11 @@ using AnalogComputer.Panel;
 using H = AnalogComputer.Engine.HardwareImage;
 
 string root = FindRoot();
-double scale = args.Length > 0 ? double.Parse(args[0], CultureInfo.InvariantCulture) : 1;
-string outDir = Path.Combine(root, "fpga", "sim", "vectors");
+bool serial = args.Contains("--serial");
+var numbers = args.Where(a => !a.StartsWith("--", StringComparison.Ordinal)).ToArray();
+double scale = numbers.Length > 0 ? double.Parse(numbers[0], CultureInfo.InvariantCulture) : 1;
+var profile = serial ? BoardProfile.Max1000 : BoardProfile.ArtyZ7;
+string outDir = Path.Combine(root, "fpga", "sim", serial ? "vectors_serial" : "vectors");
 Directory.CreateDirectory(outDir);
 foreach (var old in Directory.GetFiles(outDir, "*.txt"))
     File.Delete(old);
@@ -23,14 +28,21 @@ WriteSine(Path.Combine(root, "fpga", "rtl", "ac_sine_table.svh"));
 var cases = new List<(string Name, Table Table)>();
 foreach (var ex in ExampleLibrary.All)
 {
-    var (table, error) = PanelCompiler.Build(ex.Build());
+    var doc = ex.Build();
+    if (serial && doc.Elements.Any(e => BoardSupport.IsBoard(e.Kind)))
+        continue;                                   // the Arty's own switches and LEDs
+    doc.Profile = profile;
+    var (table, error) = PanelCompiler.Build(doc);
     if (table is null)
         throw new InvalidOperationException($"{ex.Title}: {error}");
     cases.Add((ex.Title, table));
 }
-cases.Add(("Random patch, gentle", Translator.Build(RandomPatch.Make(1, wild: false, full: false))));
-cases.Add(("Random patch, overloads", Translator.Build(RandomPatch.Make(2, wild: true, full: false))));
-cases.Add(("Random patch, whole machine", Translator.Build(RandomPatch.Make(3, wild: true, full: true))));
+Table Random(int seed, bool wild, bool full) =>
+    serial ? Translator.BuildForMachine(RandomPatch.Make(seed, wild, full, small: true), profile: profile)
+           : Translator.Build(RandomPatch.Make(seed, wild, full));       // the Arty's vectors as before: 1 µs
+cases.Add(("Random patch, gentle", Random(1, wild: false, full: false)));
+cases.Add(("Random patch, overloads", Random(2, wild: true, full: false)));
+cases.Add(("Random patch, whole machine", Random(3, wild: true, full: true)));
 
 var list = new List<string>();
 int n = 0;
@@ -38,9 +50,9 @@ foreach (var (name, table) in cases)
 {
     string file = Path.Combine(outDir, $"{++n:00}.txt");
     using (var w = new StreamWriter(file) { NewLine = "\n" })
-        new Script(name, table, w, scale).Run();
+        new Script(name, table, w, scale, profile).Run();
     list.Add(file.Replace('\\', '/'));
-    Console.WriteLine($"{n:00} {name}: {H.Describe(table)}");
+    Console.WriteLine($"{n:00} {name}: {(serial ? SerialImage.Describe(table) : H.Describe(table))}, {table.Formats.FrameSeconds * 1e6:0} µs");
 }
 File.WriteAllLines(Path.Combine(outDir, "vectors.lst"), list);
 Console.WriteLine($"{cases.Count} vector files in {outDir}");
@@ -65,10 +77,10 @@ static string FindRoot()
 }
 
 /// <summary>One vector file: the writes and the model's results, phase by phase.</summary>
-sealed class Script(string name, Table t, StreamWriter w, double scale)
+sealed class Script(string name, Table t, StreamWriter w, double scale, BoardProfile profile)
 {
     private readonly Engine e = new(t);
-    private readonly int[] units = H.Units(t);
+    private readonly int[] units = profile.Units(t);
     private readonly CaptureModel cap = new();
     private long frames;
 
@@ -83,6 +95,7 @@ sealed class Script(string name, Table t, StreamWriter w, double scale)
         for (int c = 1; c < 4; c++)
             cap.Slots[c] = (c * 3 + 1) % t.SlotNames.Length;
         cap.Decimation = decimation;
+        length = Math.Min(length, profile.CaptureSamples);
         cap.Length = length;
         cap.Timeout = timeout;
         cap.Arm(mode);
@@ -127,7 +140,9 @@ sealed class Script(string name, Table t, StreamWriter w, double scale)
     {
         w.WriteLine($"# {name}");
         w.WriteLine($"N {t.SlotNames.Length}");
-        Write(H.Load(t, 0));
+        if (profile.Engine == EngineKind.Serial)
+            w.WriteLine($"K {SerialImage.FrameClocks(t) - SerialImage.CaptureClocks}");   // ReadLastClocks of every frame
+        Write(profile.Load(t, 0));
         Write(H.InitialValues(t));
         Write(H.ClearStates, 0xFFFFF);
         Write(H.Bank, 0);
@@ -145,7 +160,7 @@ sealed class Script(string name, Table t, StreamWriter w, double scale)
         // a turned potentiometer: every coefficient a little smaller, live in the same table
         var c = t.Terms.Select(x => (long)Math.Round(x.Coefficient * 0.95)).ToArray();
         e.SetCoefficients(c);
-        Write(H.Coefficients(t, c, 0));
+        Write(profile.Coefficients(t, c, 0));
         Frames(N(200));
         CheckCapture();
 
@@ -181,7 +196,7 @@ sealed class Script(string name, Table t, StreamWriter w, double scale)
 
         // a new table (here the same one, with the original coefficients) through the other bank
         e.Load(t);
-        Write(H.Load(t, 1));
+        Write(profile.Load(t, 1));
         Write(H.Bank, 1);
         e.SetMode(Mode.OP);
         Write(H.Mode, 1);
@@ -233,7 +248,9 @@ sealed class Script(string name, Table t, StreamWriter w, double scale)
 /// <summary>Random patches without algebraic loops, with every element kind, to find the corners the examples miss.</summary>
 static class RandomPatch
 {
-    public static Patch Make(int seed, bool wild, bool full)
+    /// <summary>small: sized for the entry board's machine (8 integrators, 16 summers, 32 potentiometers, two
+    /// each of multipliers, functions, comparators and generators).</summary>
+    public static Patch Make(int seed, bool wild, bool full, bool small = false)
     {
         var r = new Random(seed);
         var p = new Patch();
@@ -244,11 +261,20 @@ static class RandomPatch
         p.Reference("R2", -1);
         p.Input("A0");
         p.Generator("G1", Waveform.Sine, 1000, 0.8);
-        p.Generator("G2", Waveform.Ramp, 333, 1);
-        p.Generator("G3", Waveform.Square, 2500, 0.5);
-        sources.AddRange(["R1", "R2", "A0", "G1", "G2", "G3"]);
+        if (small)
+        {
+            p.Generator("G2", seed % 2 == 0 ? Waveform.Square : Waveform.Ramp, seed % 2 == 0 ? 2500 : 333, seed % 2 == 0 ? 0.5 : 1);
+            sources.AddRange(["R1", "R2", "A0", "G1", "G2"]);
+        }
+        else
+        {
+            p.Generator("G2", Waveform.Ramp, 333, 1);
+            p.Generator("G3", Waveform.Square, 2500, 0.5);
+            sources.AddRange(["R1", "R2", "A0", "G1", "G2", "G3"]);
+        }
+        int maxPots = small ? 32 : 64;
 
-        int integrators = full ? 16 : 8;
+        int integrators = small ? (full ? 8 : 4) : full ? 16 : 8;
         int[] scales = [10, 100, 100, 1000];
         for (int i = 1; i <= integrators; i++)
         {
@@ -260,7 +286,7 @@ static class RandomPatch
         Link Link()
         {
             string s = sources[r.Next(sources.Count)];
-            if (pots < 64 && r.NextDouble() < 0.6)
+            if (pots < maxPots && r.NextDouble() < 0.6)
             {
                 string pot = $"P{++pots}";
                 var e = p.Potentiometer(pot, Math.Round(r.NextDouble() * (wild ? 1 : 0.5), 4), s);
@@ -279,7 +305,8 @@ static class RandomPatch
         };
 
         // algebraic elements in creation order read only what exists already: no loops
-        int summers = full ? 32 : 10, multipliers = full ? 8 : 4, functions = full ? 4 : 3, comparators = full ? 4 : 2;
+        int summers = small ? (full ? 16 : 6) : full ? 32 : 10;
+        int multipliers = small ? 2 : full ? 8 : 4, functions = small ? 2 : full ? 4 : 3, comparators = small ? 2 : full ? 4 : 2;
         var kinds = new List<char>();
         kinds.AddRange(Enumerable.Repeat('S', summers));
         kinds.AddRange(Enumerable.Repeat('M', multipliers));

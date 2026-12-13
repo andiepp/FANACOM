@@ -1,6 +1,6 @@
 # FANACOM — the FPGA analog computer
 
-**User manual, version 1.2**
+**User manual, version 1.3**
 
 Dr. Andreas Eppinger
 
@@ -23,6 +23,10 @@ It has two parts:
   holds an engine that recomputes the whole patch once every microsecond, in
   real time. It drives an oscilloscope through four analog outputs, reads nine
   analog inputs and can run a patch on its own, without a PC.
+- Or, as a low-cost entry board, the **MAX1000** by Trenz Electronic (Intel
+  MAX 10). It holds a smaller machine (half the Arty's, section 9.8) that
+  recomputes the patch every 2, 5 or 10 µs, with four analog outputs and eight
+  analog inputs.
 
 Inside, FANACOM is digital: fixed-point arithmetic, deterministic to the last
 bit. The same patch gives exactly the same numbers in SIM and on the board.
@@ -33,6 +37,7 @@ bit. The same patch gives exactly the same numbers in SIM and on the board.
 |---|---|
 | The IDE and SIM | A Windows 10 or 11 PC (64 bit). Nothing else. |
 | The machine | A Digilent Arty Z7-20 board, a micro-USB cable, and the AMD Vitis 2023.2 tools to load the board's flash once |
+| Or the entry machine | A Trenz Electronic MAX1000 board, a micro-USB cable, and the Intel Quartus Prime Lite programmer (free of charge) to load it |
 | The analog outputs | An oscilloscope (with XY mode for phase portraits) and four RC low-pass filters (a resistor and a capacitor each, section 9.4) |
 
 ## 2. Getting started
@@ -453,6 +458,60 @@ A board image from before FANACOM 1.2 has no board support: the IDE then
 sends the switches' and buttons' values from the PC, as in SIM, and the LEDs
 stay dark.
 
+### 9.8 The MAX1000 entry board
+
+The MAX1000 runs FANACOM without a processor: its FPGA holds a serial engine
+that works through the patch one element after the other, with the same
+numbers as the Arty (bit for bit) and the same serial protocol. SIM computes
+as either machine: **Machine → SIM as MAX1000** shows the small machine
+without a board.
+
+| Element | Arty Z7-20 | MAX1000 |
+|---|---|---|
+| Integrators | 16 | 8 |
+| Summers | 32 | 16 |
+| Potentiometers | 64 | 32 |
+| Multipliers, function generators, comparators | 8, 4, 4 | 2, 2, 2 |
+| Signal generators | 4 | 2 |
+| Analog inputs | A0 … A8 | A0 … A7 |
+| Frame | 1 or 2 µs | 2, 5 or 10 µs |
+| Capture | 4,096 samples a channel | 1,024 samples a channel |
+| Board's own | SW0, SW1, BTN0 … BTN3, LD4, LD5 | the button USER, LED0 … LED7 |
+| Stream, startup patch | yes | no |
+
+**Loading.** The board's configuration is `fanacom_max1000.pof` (or
+`fanacom_max1000.sof`) from the release. In the Quartus Prime Programmer,
+choose the board's USB-Blaster, mode JTAG, and either
+
+- the `.sof` file: FANACOM runs at once, until the board is switched off or
+  its reset button is pressed (the flash keeps what it held), or
+- the `.pof` file, ticking **Program/Configure** for CFM and UFM: FANACOM is
+  then in the configuration flash and starts at every power-up. This replaces
+  whatever the flash held before.
+
+**Connecting.** **Machine → Board on** the MAX1000's serial port, as for the
+Arty. The IDE reads from the board which one it is: the status line shows
+BOARD MAX1000, and the palette, the rack and the frames switch to the small
+machine. A patch that is too big for it shows what is missing in the status
+line. Every example fits except *Switch, lag and LED*, which needs the Arty's
+switch.
+
+**Pins** (the header, 3.3 V logic):
+
+| Pins | Use |
+|---|---|
+| AIN0 … AIN7 | analog inputs A0 … A7: 0 V = −1 MU, 1.65 V = 0, 3.3 V = +1 MU, each converted about 30,000 times a second |
+| D8 … D11 | scope channels A … D, sigma-delta at 25 MHz: an RC low-pass at each, as in section 9.4 |
+| D12, D13 | comparators C1, C2: high when the comparator's control c was ≥ 0 |
+
+**Button and LEDs.** The button **USER**, the one beside the eight LEDs, is
+the patch's button BTN0 (a patch with BTN0 works on both boards). The button
+on the opposite side is the board's reset: it reloads the configuration flash,
+so a FANACOM loaded from a `.sof` file is gone. The LEDs **LED0 … LED7** are elements of
+their own, in the palette as *LED* and in the rack's MAX1000 field: one input
+each, dark at 0 MU and below, full at +1 MU. While the patch leaves them free,
+LED0 … LED3 are the machine's lamps: **IC, OP, HOLD and overload**.
+
 ## 10. Files and examples
 
 Patches are saved as readable text files (`.acpatch`, JSON) with **File →
@@ -502,8 +561,8 @@ The **Examples** menu has:
 
 | Property | Value |
 |---|---|
-| Board | Digilent Arty Z7-20 (Zynq-7020) |
-| Engine clock | 200 MHz |
+| Board | Digilent Arty Z7-20 (Zynq-7020); the MAX1000 in section 9.8 |
+| Engine clock | 200 MHz (MAX1000: 100 MHz) |
 | Frame | 1 µs (1 MHz), 2 µs for very large patches, exact to the crystal |
 | Integration | semi-implicit (symplectic) Euler; an undamped 1 Hz oscillator keeps its amplitude within 0.24 ppm over 100 s |
 | Values | 32-bit fixed point Q2.30: resolution 9.3·10⁻¹⁰ MU, limited at ±1.25 MU |

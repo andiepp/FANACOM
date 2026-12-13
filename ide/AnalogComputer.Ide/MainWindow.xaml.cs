@@ -98,6 +98,7 @@ public partial class MainWindow : Window
     {
         loading = true;
         // every element on a module of the rack; a file without a rack gets one made for it (design 6.9)
+        d.Profile = doc.Profile;      // the machine stays: SIM's choice or the board's (design 4.12)
         RackPlan.Complete(d);
         doc = d;
         path = file;
@@ -227,6 +228,21 @@ public partial class MainWindow : Window
             foreach (var s in keep)
                 undo.Push(s);
         }
+    }
+
+    /// <summary>The machine the patch runs on (design 4.12): its size in the palette and the rack, its frames.
+    /// Not an undo step: the patch itself does not change.</summary>
+    public void UseProfile(BoardProfile profile)
+    {
+        if (doc.Profile == profile)
+            return;
+        doc.Profile = profile;
+        Each(m => m.Apply(doc));
+        UpdatePalette();
+        Rack.Rebuild();
+        Panel.InvalidateVisual();
+        MessageText.Text = $"{profile.Name}: {profile.Capacity.Integrators} integrators, {profile.Capacity.Summers} summers, " +
+                           $"frames of {string.Join(", ", profile.FrameChoices.Select(h => $"{h * 1e6:0}"))} µs";
     }
 
     /// <summary>A button pressed or released (design 6.11): the machine takes it, the patch is unchanged.</summary>
@@ -471,6 +487,7 @@ public partial class MainWindow : Window
         Add(ElementType.Switch, 0, "Switch");
         Add(ElementType.Button, 0, "Button");
         Add(ElementType.Led, 0, "RGB LED");
+        Add(ElementType.Lamp, 0, "LED");
         // a new reference takes the sign of the palette button it came from
         Panel.Placed = e =>
         {
@@ -548,6 +565,8 @@ public partial class MainWindow : Window
             button.Content = grid;
             button.IsEnabled = free > 0;
             button.ToolTip = free == int.MaxValue ? null : $"{free} of {type.Count(doc.Capacity)} free";
+            // a kind this machine does not have (the Arty's switches on the MAX1000) is not offered
+            button.Visibility = type.Count(doc.Capacity) == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
     }
 
@@ -555,8 +574,10 @@ public partial class MainWindow : Window
 
     private Table? frameTable;
 
-    private static string FrameText(Table t) =>
-        $"{t.Formats.FrameSeconds * 1e6:0} µs frame · {HardwareImage.FrameClocks(t)} of {HardwareImage.PeriodClocks(t)} clocks";
+    private string FrameText(Table t) =>
+        $"{t.Formats.FrameSeconds * 1e6:0} µs frame · {doc.Profile.FrameClocks(t)} of {doc.Profile.PeriodClocks(t)} clocks";
+
+    private string SimName => doc.Profile == BoardProfile.ArtyZ7 ? "SIM" : $"SIM {doc.Profile.Name}";
 
     private static string RateText(Table? t) => t is null || t.Formats.FrameRate >= 1e6 ? "1 MHz" : $"{t.Formats.FrameRate / 1e3:0} kHz";
 
@@ -581,8 +602,8 @@ public partial class MainWindow : Window
             frameTable = table;
             TermsText.Text = table is null ? "" : FrameText(table);
             TermsText.ToolTip = table is null ? null :
-                $"{table.Terms.Length} input terms; the FPGA engine needs about {HardwareImage.FrameClocks(table)} of its clocks a frame, " +
-                $"{HardwareImage.PeriodClocks(table)} fit the {table.Formats.FrameSeconds * 1e6:0} µs frame";
+                $"{table.Terms.Length} input terms; the {doc.Profile.Name}'s engine needs {doc.Profile.FrameClocks(table)} of its clocks a frame, " +
+                $"{doc.Profile.PeriodClocks(table)} fit the {table.Formats.FrameSeconds * 1e6:0} µs frame";
         }
         ErrorText.Text = Machine.Error ?? (Machine.Fault is { } f ? $"{Machine.Name}: {f}" : boardFault ?? "");
         // the voltmeter: what the mouse points at, else the selected or addressed element
@@ -614,8 +635,8 @@ public partial class MainWindow : Window
         MachineText.Text = board is not null
             ? $"{board.Name} · {RateText(table)} · real time"
             : s.Speed >= 0.98
-            ? $"SIM · {RateText(table)} · real time"
-            : string.Create(CultureInfo.InvariantCulture, $"SIM · {s.Speed:0.00}× real time");
+            ? $"{SimName} · {RateText(table)} · real time"
+            : string.Create(CultureInfo.InvariantCulture, $"{SimName} · {s.Speed:0.00}× real time");
         MachineText.ToolTip = board is not null
             ? $"The FPGA engine on the board, firmware {board.Info?.FirmwareText}, engine clock {board.Info?.ClockHz / 1e6:0} MHz" +
               (board.OutsideWorld
@@ -648,9 +669,17 @@ public partial class MainWindow : Window
         if (e.OriginalSource != MachineMenu)
             return;
         MachineMenu.Items.Clear();
-        var simItem = new MenuItem { Header = "_SIM – the model on this PC", IsCheckable = true, IsChecked = board is null };
-        simItem.Click += (_, _) => Disconnect();
-        MachineMenu.Items.Add(simItem);
+        // SIM computes as either board's machine: its size and frames, bit for bit (design 4.12)
+        foreach (var (profile, key, what) in new[] { (BoardProfile.ArtyZ7, "_SIM", "the full machine"), (BoardProfile.Max1000, "S_IM", "the small machine") })
+        {
+            var simItem = new MenuItem { Header = $"{key} as {profile.Name} – {what} on this PC", IsCheckable = true, IsChecked = board is null && doc.Profile == profile };
+            simItem.Click += (_, _) =>
+            {
+                Disconnect();
+                UseProfile(profile);
+            };
+            MachineMenu.Items.Add(simItem);
+        }
         MachineMenu.Items.Add(new Separator());
         var ports = System.IO.Ports.SerialPort.GetPortNames()
             .Distinct()
@@ -725,6 +754,7 @@ public partial class MainWindow : Window
         {
             var b = await Task.Run(() => Board.Open(port));
             boardFault = null;
+            UseProfile(b.Profile);         // the board says which it is (design 4.12): palette, rack and frames follow
             board = b;
             // the board takes the panel and the SIM's run mode
             b.Apply(doc);
@@ -748,9 +778,9 @@ public partial class MainWindow : Window
         {
             boardFault = null;
             MessageBox.Show(this,
-                $"The board on {port} does not answer: {ex.Message}\n\nIs the FANACOM program running on it? " +
-                "It starts from the board's flash at power-up (jumper JP4 on QSPI), or load it over JTAG " +
-                "(fpga/board/sw/run.tcl in the repository), and try again.",
+                $"The board on {port} does not answer: {ex.Message}\n\nIs FANACOM running on it? The Arty Z7-20 starts " +
+                "it from its flash at power-up (jumper JP4 on QSPI), the MAX1000 from its configuration flash; or load it " +
+                "over JTAG (see the manual) and try again.",
                 "FANACOM", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally
@@ -1024,12 +1054,17 @@ public partial class MainWindow : Window
                 "flips it; on the board the switch itself decides (debounced, 10 ms). Off value 0 makes it a step into a sum; " +
                 "−1 makes it a control for a comparator's c (c ≥ 0 when on). Right click: off value.",
             ElementKind.Button =>
-                "+1 while pressed, otherwise its off value (0 or −1)\n\nOne of the board's push buttons (BTN0 … BTN3). In SIM it is " +
+                "+1 while pressed, otherwise its off value (0 or −1)\n\nOne of the board's push buttons (BTN0 … BTN3; on the MAX1000 " +
+                "BTN0 is its button USER). In SIM it is " +
                 "pressed while the mouse holds it; on the board the button itself (debounced, 10 ms). Right click: off value.",
             ElementKind.Led =>
                 "r, g, b: 0 … 1 MU from dark to full\n\nOne of the board's RGB LEDs (LD4, LD5). Each colour shines with the value " +
                 "at its input (below 0: dark). In SIM the symbol and the rack glow in the mixed colour; on the board the LED " +
                 "itself, at a quarter of its full current. It has no output.",
+            ElementKind.Lamp =>
+                "in: 0 … 1 MU from dark to full\n\nOne of the MAX1000's LEDs (LED0 … LED7). It shines with the value at its " +
+                "input (below 0: dark). In SIM the symbol and the rack glow; on the board the LED itself. It has no output. " +
+                "LED0 … LED3 show IC, OP, HOLD and an overload while the patch leaves them free.",
             _ => el.Type.Title,
         };
         MessageBox.Show(this, text, $"{el.Name}  {el.Type.Title}", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -1440,7 +1475,7 @@ public partial class MainWindow : Window
             Check(EquationsBox.Text.Contains("LD4 g", StringComparison.Ordinal), "board: the LED in the equations");
             // the rack: the board's field, LED jacks inputs only, a click on SW1 brings it on, switched on
             SetView(rack: true);
-            Check(Rack.Layout.Fields.Any(f => f.Title == BoardSupport.BoardName) && Rack.Layout.Input("LD5", "b") is not null
+            Check(Rack.Layout.Fields.Any(f => f.Title == BoardSupport.BoardName()) && Rack.Layout.Input("LD5", "b") is not null
                   && Rack.Layout.Jacks.All(j => !(j.Element == "LD4" && j.Kind == JackKind.Output)), "board: the ARTY Z7 field on the rack");
             Rack.Down(RackLayout.KeyArea(Rack.Layout.Slot("SW1")!).TopLeft + new Vector(20, 30), 1);
             Rack.Up(new Point(2, 2));
@@ -1451,6 +1486,24 @@ public partial class MainWindow : Window
                 Undo_Click(this, new RoutedEventArgs());
             Check(doc.Find("SW1") is null && doc.Find("BTN0") is null && doc["SW0"] is { Setting: 1, OffValue: 0 }, "board: undone");
         }
+        // SIM as the MAX1000 (design 4.12): the small machine, 2 µs frames, back to the Arty
+        Load(ExampleLibrary.Lorenz(), null, start: true);
+        UseProfile(BoardProfile.Max1000);
+        sim.RunFor(0.05);
+        Refresh();
+        Check(sim.Error is null && sim.Latest?.Table.Formats.FrameSeconds == 2e-6 && MachineText.Text.StartsWith("SIM MAX1000", StringComparison.Ordinal),
+              $"SIM as MAX1000: {sim.Error} {MachineText.Text} {TermsText.Text}");
+        Check(paletteButtons.All(b => b.Type.Count(doc.Capacity) > 0 || b.Button.Visibility == Visibility.Collapsed) && doc.Capacity.Integrators == 8,
+              "SIM as MAX1000: the small machine's palette");
+        Check(Rack.Layout.Fields.Any(f => f.Title == "MAX1000") && Rack.Layout.Input("LED7", "in") is not null && Rack.Layout.Slot("BTN0") is not null
+              && Rack.Layout.Slot("SW0") is null && Rack.Layout.Slot("LD4") is null, "SIM as MAX1000: the rack's MAX1000 field, LED0 … LED7 and USER");
+        Panel.PlaceAt(ElementType.Lamp, new Point(900, 100));
+        Check(doc.Find("LED0") is { Kind: ElementKind.Lamp }, "SIM as MAX1000: an LED placed as LED0");
+        Load(ExampleLibrary.HarmonicOscillator(), null, start: true);
+        Check(doc.Profile == BoardProfile.Max1000, "SIM as MAX1000: a loaded patch keeps the machine");
+        UseProfile(BoardProfile.ArtyZ7);
+        sim.RunFor(0.01);
+        Check(sim.Error is null && sim.Latest?.Table.Formats.FrameSeconds == 1e-6, "SIM as Arty Z7-20 again: the 1 µs frame");
         // the machine is finite: the 17th integrator is refused
         Load(new PanelDocument(), null, start: false);
         for (int i = 0; i < 17; i++)

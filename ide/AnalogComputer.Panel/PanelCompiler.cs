@@ -25,7 +25,7 @@ public static class PanelCompiler
         var probed = new HashSet<string>(doc.Scope.Channels.Where(c => c is not null)!, StringComparer.Ordinal);
         // an LED shows the value slot of each source: a potentiometer there needs one of its own
         foreach (var w in doc.Wires)
-            if (doc.Find(w.To) is { Kind: ElementKind.Led })
+            if (doc.Find(w.To) is { } light && BoardSupport.IsLight(light.Kind))
                 probed.Add(w.From);
 
         string ZeroSource()
@@ -128,7 +128,7 @@ public static class PanelCompiler
             return (null, countError);
         try
         {
-            return (Translator.BuildForMachine(ToPatch(doc)), null);   // 1 µs frame, or 2 µs when it needs more clocks
+            return (Translator.BuildForMachine(ToPatch(doc), profile: doc.Profile), null);   // the board's shortest frame that fits
         }
         catch (PatchException ex)
         {

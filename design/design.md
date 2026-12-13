@@ -575,6 +575,166 @@ stream sweep of a manual OP against the model: 2,000 samples, 0 differ, and
 real time from the frame counter: 1.00 M and 0.50 M frames a second), `io` and
 `live` (11 examples bit-exact) pass. IDE 0.8.0. BOOT.bin written into the
 flash and verified (SHA-256 0D228B87...). The user (2026-12-13): the board boots FANACOM from the flash, and continuous OP works on the IDE scope; a stored startup patch runs on the oscilloscope after a power cycle with no IDE running. Phase 6 done.
+### 4.12 The entry board: MAX1000 and the serial engine (D9)
+
+**Why a second engine.** The MAX1000 (Trenz Electronic TEI0001, Intel MAX 10
+10M08) has 8,064 logic elements (one 4-input LUT and one flip-flop each),
+42 RAM blocks of 9 Kbit (378 Kbit) and 24 multipliers of 18 × 18 bits. The
+fit study (`fpga/max1000/fit_study.tcl`, Quartus Prime Lite 18.1) synthesised
+the Arty's engine with every memory cut to a small machine's size (capture
+512 samples, function tables 2,048 points, 256 term pairs): 17,682 logic
+elements, 8,232 registers, 303 Kbit and 65 multipliers of 9 bits (the 10M08
+has 48), before the host protocol that the Arty's ARM does. That is 2.2 times
+the device, and one MAC lane less does not close it. **Decided by the user
+2026-12-13: a serial engine** for the MAX 10, with the same formats, so SIM
+stays bit-exact for it as for the Arty.
+
+**The serial engine** (`fpga/rtl/ac_serial.sv`) works through the element
+list in its order, one element after the other, with one arithmetic unit:
+
+- **One multiplier,** a signed 46 × 34-bit product every clock (pipelined,
+  six 18 × 18 multipliers), used for everything the model multiplies: term
+  = value × coefficient (32 × 25), the multiplier element (32 × 32), the
+  interpolation of a function or the sine ((y1 − y0) × fraction), the
+  generator's amplitude (wave × coefficient), and the integrator's gain in
+  two passes (Σ × upper and lower 22 bits of the 44-bit gain, summed exactly
+  in a wide accumulator, so (Σ·G + ½) >> 34 is the model's to the bit).
+- **No pending bits, no scheduler:** an element starts when the one before
+  it has written its result, so the order of the table is the model's order
+  and the semi-implicit method (D6) holds by itself. The generator's phase
+  advances in its own element's turn, which gives the model's result because
+  nothing else reads it.
+- **Cost per element** (built, the same clocks in IC, OP and HOLD): one
+  clock per term plus 10 for a summer, scale or comparator, 16 for a
+  multiplier, 19 for a function generator, 20 for an integrator, and 22 for
+  a signal generator (no terms); a frame adds 14 (start, the last result's
+  writeback, the capture's reads after it). The host computes the frame's
+  clocks exactly (`SerialImage.FrameClocks`), and the testbench checks
+  every frame against it.
+- **Clock and frame:** 100 MHz from the board's 12 MHz oscillator (PLL), so
+  a frame of 2, 5 or 10 µs has 200, 500 or 1,000 clocks. The IDE picks the
+  shortest frame the patch fits, as D8 does with 1 and 2 µs on the Arty; h is
+  folded into the gains and phase steps as before. Every example fits 2 µs
+  (68 to 161 clocks); a random patch of the whole small machine needs
+  649, so 10 µs. A signal generator is limited to
+  a tenth of the frame rate (10 kHz at 10 µs, 50 kHz at 2 µs).
+- **Machine (the board's profile):**
+
+  | Element | Arty Z7-20 | MAX1000 |
+  |---|---|---|
+  | Integrators | 16 | 8 |
+  | Summers | 32 | 16 |
+  | Potentiometers | 64 | 32 |
+  | Multipliers | 8 | 2 |
+  | Function generators | 4 | 2 |
+  | Comparators | 4 | 2 |
+  | Signal generators | 4 | 2 |
+  | Analog inputs | 9 | 8 (A0 … A7, the header's AIN pins, 0 … 3.3 V = −1 … +1) |
+  | Scope outputs / comparator pins | 4 / 4 | 4 / 2 (sigma-delta on header pins, RC as on the Arty) |
+  | Capture per channel | 4,096 | 1,024 |
+  | Board's own | SW0, SW1, BTN0 … 3, LD4, LD5 | 8 LEDs LED0 … LED7 (brightness 0 … 1 MU), button USER |
+
+- **Memory** (RAM blocks of 9 Kbit): element and term lists in two banks 3,
+  value slots 1 (128 slots), peaks 1, states, gains and generator settings 2
+  (48 bits wide), function tables 8 (two tables of 1,025 points, one bank: a
+  new function is written while the machine is in IC), sine 4, capture 16:
+  **34 of 42** (measured). The 1,025th point of a table sits in a register,
+  so 1,024 points fill whole blocks; each table and the sine are split into
+  even and odd points, so an interval's two points come from two blocks at
+  once. The RAM read ports are the engine's during a frame: the host reads
+  values, peaks and states between frames (a read waits at most one frame).
+  The sine's contents come with the configuration only in the MAX 10's mode
+  with memory initialisation (`SINGLE IMAGE WITH ERAM`).
+- **Measured (stage 2):** the engine with its capture, placed alone on the
+  10M08 at 100 MHz (`fpga/max1000/engine_fit.tcl`): **5,491 of 8,064 logic
+  elements** (68 %), 3,375 registers, 34 of 42 RAM blocks, 12 of 48
+  multipliers of 9 bits, Fmax 105 MHz at the slow corner. The estimate was
+  3,000; with the protocol, ADC, outputs and LEDs (about 1,300) the board
+  comes to some 85 %: tight but inside, and stage 3 can narrow counters
+  that need not be 32 bits.
+- **Measured (stage 3):** the whole board (`fpga/max1000/build_max1000.tcl`):
+  **7,661 of 8,064 logic elements** (95 %), 4,808 registers, 39 of 42 RAM
+  blocks, 12 of 48 multipliers, 100 MHz met at every corner (setup slack
+  +0.39 ns at 85 °C, with the fitter's high-performance effort and physical
+  synthesis). The top level came to some 2,200 logic elements, not 1,300; to
+  get there everything outside the engine runs one item a clock: the four
+  DAC channels share one shift-add chain (the Arty's formula, bit for bit,
+  25 MHz each), the eight LEDs one 8-bit sigma-delta (12.5 MHz each), the
+  analog inputs' maps and results sit in two RAM blocks, and the 50 ms
+  timeout and the button's debounce count the 1.3 ms tick, not clocks. The
+  PLL gives the ADC 80 MHz (it divides to 1 MHz itself) and the engine
+  100 MHz, so its VCO runs at 1,200 MHz and it locks from 6 to 13 MHz (with
+  10 MHz for the ADC the VCO would sit at its lowest, and the lock range
+  would start at the crystal's 12.0 MHz). First load over JTAG: hello,
+  writes and reads, frames at the set period, all eight inputs converting,
+  blocks of 120 words out and back, the engine reset.
+
+**No processor.** The MAX1000 has no ARM, so the board's top level
+(`fpga/max1000/fanacom_max1000.sv`) does the Arty firmware's serial protocol
+in logic: the same frames (0xA5, command, length, payload, CRC-16), hello,
+write list, read ranges, capture read, at 4 Mbaud on the board's USB serial
+port (100 MHz / 25). A host write waits at most one frame (writes come over
+the serial line far slower than frames), so a one-word holding register
+replaces the Arty's 512-word queue; the IDE's framing of an update by period
+0 … period N works unchanged. The register map is the Arty's where the
+meaning is the same (values, peaks, flags, status, counters, capture, mode,
+REP, period); the table words differ (element and term lists instead of
+pairs). The hello carries the board's profile (an engine kind and the
+counts above), and the IDE follows it: palette, rack, frames, the board's
+own elements. The stream and a startup patch in the MAX 10's user flash
+follow later, if the first build leaves room (the first build leaves 400
+logic elements and 3 RAM blocks: they answer "unknown command" for now).
+
+**The board's top level** answers hello with the Arty's 20 bytes and one
+more, the board's profile (1 = MAX1000); its wrapper version is 1.0 and its
+"firmware" (the protocol logic) 1.0, so the IDE neither streams nor stores a
+startup patch on it. A request waits in a buffer of 2,048 bytes and runs when
+its CRC is right; an answer is at most 2,048 bytes too (the hello says so, and
+the IDE splits its reads and writes to it). The outside world has the Arty's
+registers where they mean the same: inputs at 0xF000 + n (A0 … A7, the ADC's
+12 bits scaled to 16, 1.65 V = 0 MU), comparator pins at 0xF010 + k (header
+D12, D13), DAC codes at 0xF020 + c (sigma-delta on D8 … D11), the button
+USER at 0xF040, LED0 … LED7 at 0xF050 + j (an 8-bit code, read twice in
+[31:16], so full brightness reads 0xFFFF as on the Arty). While no slot is
+mapped to them, LED0 … LED3 show IC, OP, HOLD and an overload. The protocol
+testbench (`fpga/sim/tb_max1000.sv`, with models of the PLL and ADC) checks
+every command, the error answers, the restart after a pause, the reset, and
+the outside world's registers.
+
+**Code that Quartus 18.1 reads:** no size or type casts (the fit study found
+that Quartus 18.1 rejects both), RAMs and multipliers inferred from plain
+code, so the same RTL also runs in the Vivado simulator; the MAX 10's ADC is
+an Intel block in the top level only, with a model for simulation as the
+XADC has.
+
+**Stages:**
+
+1. *Model and host:* board profiles (`Capacity` per board), the serial image
+   (element and term lists, register map, exact clock count), frames of 2, 5
+   and 10 µs; SIM can run as either board (Machine menu). Unit tests.
+2. *The serial engine* in RTL and its testbench: the eleven examples and
+   random patches sized for the small machine, every value, peak, flag,
+   state and phase after every frame, bit-exact against the model.
+3. *The board:* PLL, protocol, capture, outputs, ADC, LEDs and button;
+   Quartus build, fit and timing at 100 MHz (fallback 75 MHz and longer
+   frames). Loaded over JTAG first (SRAM, the flash keeps what it holds).
+4. *IDE and checks:* Machine → Board finds a MAX1000 by its hello, the
+   profile sets palette and rack (field "MAX1000": LED0 … LED7, USER),
+   BoardCheck runs its checks on either board; manual. Writing the
+   configuration flash only after asking.
+
+**Measured (stage 4),** on the board over JTAG (SRAM): BoardCheck `vectors`
+replays the serial vectors (14 files, 32,900 stepped frames, every value,
+peak, flag, state, capture and the clocks of every frame) with 0 mismatches
+in 27 minutes (the USB serial's latency: some 50 ms a frame); `live` runs the
+eleven examples that fit (all at 2 µs, 60 to 153 clocks) in real time, capture
+and states bit-exact; `machine` drives the IDE's Board machine (outputs, REP
+sweeps against the model, a turned potentiometer, manual OP, a 5 µs patch at
+200 k frames a second); `io` finds 30.1 kS/s on every input and the DAC codes
+exact; `keys` the LED codes (FFFF full, 8080 half) and the button USER. The
+IDE takes the board's profile on connecting; the MAX1000's LEDs are a new
+element kind (Lamp, "LED0" … "LED7", one input), its button is BTN0 (shown as
+USER). The reset button beside it is nCONFIG: it reloads the flash.
 ## 5. ARM program and protocol
 
 Bare metal on Cortex-A9 core 0:
@@ -910,7 +1070,7 @@ Each phase is confirmed by the user before the next starts.
 | D6 | Integration method, frame rate | Euler, semi-implicit, Heun; 1 MHz or 500 kHz | **decided 2026-12-12:** semi-implicit, 1 µs frame; fallback 2 µs with the same method |
 | D7 | Sign convention | classic inverting summers and integrators; non-inverting option | classic only, as on the real machines |
 | D8 | Frame for patches that do not fit 1 µs (4.8) | refuse them; 2 µs for all patches; per patch: 1 µs when the clock estimate fits, else 2 µs | **decided 2026-12-13:** per patch, chosen by the IDE from the clock estimate and shown in the status bar |
-| D9 | A second, low-cost board | none; the MAX1000 (Intel MAX 10 10M08) | **decided by the user 2026-12-13: the MAX1000 as a low-cost entry board**: a smaller machine (about 8 integrators, 16 summers, 2 generators, 2 function tables, one MAC lane, 2 or 5 µs frame), the same number formats (SIM stays bit-exact for it), the same serial protocol done in logic, the IDE following the board's profile; a fit study in Quartus first, its place in the phases still open |
+| D9 | A second, low-cost board | none; the MAX1000 (Intel MAX 10 10M08) | **decided by the user 2026-12-13: the MAX1000 as a low-cost entry board**: a smaller machine (about 8 integrators, 16 summers, 2 generators, 2 function tables, one MAC lane, 2 or 5 µs frame), the same number formats (SIM stays bit-exact for it), the same serial protocol done in logic, the IDE following the board's profile; a fit study in Quartus first, its place in the phases still open. **Fit study 2026-12-13:** the Arty's engine needs 2.2 times the 10M08; **the user chose a serial engine** (section 4.12) |
 | D10 | Configurable rack and board support | the rack as now (every module of the machine in a fixed place); an empty 19-inch-style rack filled from a module library | **decided by the user 2026-12-13:** an empty rack filled from a library of modules (single elements and blocks such as 4 potentiometers), a fixed section for the scope's channels and the board's own periphery; **the rack's arrangement is saved with each patch** (a new patch starts from the last rack); a board support package per board (identified by its hello) brings its periphery as rack modules and palette elements (Arty Z7: SW0/SW1, BTN0..3, LD4/LD5, the analog inputs, outputs and comparator pins); placing a symbol the rack has no module for adds one; after phase 6, together with D9's board profile. **Rack built 2026-12-13** (IDE 1.1.0, section 6.9); **board support package built 2026-12-13** (IDE 1.2.0, wrapper 0x00030001, section 6.11) |
 | D11 | Named potentiometer parameters | a potentiometer is a coefficient 0..1 | **asked by the user 2026-12-13:** a potentiometer may carry a parameter name and optionally a range in the parameter's own units (and a unit); the dial, the editor and the voltmeter show the parameter's value. **Mapping decided 2026-12-13: full scale**: coefficient = value / maximum, the dial's travel 0..1 covers 0..maximum, the minimum only limits the dial and typed values; nothing changes in the engine (SIM stays bit-exact). **Built 2026-12-13** (IDE 1.1.0, section 6.10) |
 

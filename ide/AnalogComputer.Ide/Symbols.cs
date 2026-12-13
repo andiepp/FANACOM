@@ -29,6 +29,7 @@ public sealed record SymbolShape(Size Size, Point Output, (Point At, Entry Entry
         // the board support package (design 6.11); an LED has no output (its point is never used)
         ElementKind.Switch or ElementKind.Button => new(new(60, 30), new(60, 18), []),
         ElementKind.Led => new(new(56, 56), new(56, 28), [(new(0, 14), Entry.Left), (new(0, 28), Entry.Left), (new(0, 42), Entry.Left)]),
+        ElementKind.Lamp => new(new(44, 30), new(44, 15), [(new(0, 15), Entry.Left)]),
         _ => throw new ArgumentOutOfRangeException(nameof(kind)),
     };
 
@@ -343,6 +344,20 @@ public sealed class SymbolPainter(PanelPalette palette, double pixelsPerDip)
                 }
                 foreach (var (c, y) in new[] { ("r", 14.0), ("g", 28.0), ("b", 42.0) })
                     T(c, 9, palette.Faint, new Point(9, y - 13));
+                break;
+            }
+            case ElementKind.Lamp:
+            {
+                // one colour (the MAX1000's LEDs are blue-white): a lens that glows with its input
+                double v = sources is not null && sources.TryGetValue("in", out var src) && valueOf?.Invoke(src) is { } x ? Math.Clamp(x, 0, 1) : 0;
+                var centre = new Point(26, 15);
+                dc.DrawEllipse(new SolidColorBrush(Color.FromRgb(40, 40, 44)), pen, centre, 10, 10);
+                if (v > 0.004)
+                {
+                    var glow = Color.FromArgb((byte)(255 * Math.Min(1, 0.35 + v)), 120, 190, 255);
+                    var brush = new RadialGradientBrush(glow, Color.FromArgb(0, glow.R, glow.G, glow.B)) { RadiusX = 0.5 + 0.4 * v, RadiusY = 0.5 + 0.4 * v };
+                    dc.DrawEllipse(brush, null, centre, 10 + 5 * v, 10 + 5 * v);
+                }
                 break;
             }
             case ElementKind.Input:

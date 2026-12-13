@@ -9,33 +9,45 @@ public static class Translator
 {
     private static readonly int[] TimeScales = [1, 10, 100, 1000];
 
-    /// <summary>The generator's highest frequency: 20 frames per period at 1 MHz.</summary>
-    public const double MaxGeneratorFrequency = 50_000;
+    /// <summary>The generator's highest frequency: 50 kHz, and at most a tenth of the frame rate (design 4.12).</summary>
+    public const double MaxGeneratorFrequency = BoardProfile.MaxGeneratorFrequency;
 
     /// <summary>
-    /// The table for the machine (design D8): the 1 µs frame when the engine's clock estimate fits it,
-    /// else the 2 µs frame. The step h is folded into the gains and phase steps, so the engine itself
-    /// only gets another Period.
+    /// The table for the machine (design D8, 4.12): the board's shortest frame that its engine's clock count
+    /// fits (Arty: 1 or 2 µs; MAX1000: 2, 5 or 10 µs). The step h is folded into the gains and phase steps,
+    /// so the engine itself only gets another Period. The patch is checked against the board's machine.
     /// </summary>
-    public static Table BuildForMachine(Patch patch, Formats? formats = null)
+    public static Table BuildForMachine(Patch patch, Formats? formats = null, BoardProfile? profile = null)
     {
         var f = formats ?? Formats.Default;
+        var board = profile ?? BoardProfile.ArtyZ7;
         Table? t = null;
         int clocks = 0;
-        foreach (double h in HardwareImage.FrameChoices)
+        PatchException? last = null;
+        foreach (double h in board.FrameChoices)
         {
-            t = Build(patch, f with { FrameSeconds = h });
-            clocks = HardwareImage.FrameClocks(t);
-            if (clocks <= HardwareImage.PeriodClocks(t))
+            try
+            {
+                t = Build(patch, f with { FrameSeconds = h });
+            }
+            catch (PatchException ex) when (ex.Message.Contains(" Hz; the generator", StringComparison.Ordinal))
+            {
+                last = ex;           // a generator too fast for this frame: a longer one will not help
+                break;
+            }
+            clocks = board.FrameClocks(t);
+            if (clocks <= board.PeriodClocks(t))
                 return t;
         }
-        throw new PatchException($"the patch needs about {clocks} engine clocks a frame; the longest frame has {HardwareImage.PeriodClocks(t!)}");
+        if (last is not null)
+            throw last;
+        throw new PatchException($"the patch needs about {clocks} engine clocks a frame; the longest frame has {board.PeriodClocks(t!)}");
     }
 
     public static Table Build(Patch patch, Formats? formats = null)
     {
         var f = formats ?? Formats.Default;
-        Check(patch);
+        Check(patch, f);
 
         // value slots: every element except a potentiometer that is folded into its consumers
         var slots = new List<string>();
@@ -211,7 +223,7 @@ public static class Translator
         }
     }
 
-    private static void Check(Patch patch)
+    private static void Check(Patch patch, Formats f)
     {
         var c = patch.Capacity;
         void Count(ElementKind kind, int max, string what)
@@ -278,8 +290,9 @@ public static class Translator
                         throw new PatchException($"{e.Name}: a comparator has 1 or 2 control inputs");
                     break;
                 case ElementKind.Generator:
-                    if (!(e.Frequency >= 0 && e.Frequency <= MaxGeneratorFrequency))
-                        throw new PatchException($"{e.Name}: frequency {e.Frequency} Hz; the generator goes from 0 to {MaxGeneratorFrequency / 1000:0} kHz");
+                    double top = BoardProfile.GeneratorLimit(f);
+                    if (!(e.Frequency >= 0 && e.Frequency <= top))
+                        throw new PatchException($"{e.Name}: frequency {e.Frequency} Hz; the generator goes from 0 to {top / 1000:0.#} kHz at the {f.FrameSeconds * 1e6:0} µs frame");
                     if (e.Setting is < 0 or > 1 || double.IsNaN(e.Setting))
                         throw new PatchException($"{e.Name}: amplitude {e.Setting}; it goes from 0 to 1");
                     break;

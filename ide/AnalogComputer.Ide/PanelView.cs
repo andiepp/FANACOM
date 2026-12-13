@@ -216,7 +216,7 @@ public sealed class PanelView : FrameworkElement
         foreach (var e in document.Elements)
         {
             var weights = document.Wires.Where(w => w.To == e.Name).ToDictionary(w => w.Port, w => w.Weight);
-            var sources = e.Kind == ElementKind.Led ? document.Wires.Where(w => w.To == e.Name).ToDictionary(w => w.Port, w => w.From) : null;
+            var sources = BoardSupport.IsLight(e.Kind) ? document.Wires.Where(w => w.To == e.Name).ToDictionary(w => w.Port, w => w.From) : null;
             painter.Draw(dc, e, weights, e.Name == Selected, document.Run.TimeScale, n => ValueOf(n), sources);
             DrawState(dc, painter, e, channelOf);
             if (e.Name == HighlightElement)

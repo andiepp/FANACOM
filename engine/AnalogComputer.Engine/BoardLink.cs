@@ -3,10 +3,13 @@ using System.Buffers.Binary;
 namespace AnalogComputer.Engine;
 
 /// <summary>What the board says about itself (command 0x01).</summary>
-public sealed record BoardInfo(uint Id, uint WrapperVersion, uint ClockHz, uint Firmware, int CaptureSamples, int MaxPayload)
+public sealed record BoardInfo(uint Id, uint WrapperVersion, uint ClockHz, uint Firmware, int CaptureSamples, int MaxPayload, int ProfileId = 0)
 {
     public const uint ExpectedId = 0x46414E41;   // "FANA"
     public string FirmwareText => $"{Firmware >> 16}.{Firmware & 0xFFFF}";
+
+    /// <summary>The board, by the hello's 21st byte (design 4.12): 1 the MAX1000; the Arty sends 20 bytes.</summary>
+    public BoardProfile Profile => ProfileId == 1 ? BoardProfile.Max1000 : BoardProfile.ArtyZ7;
 
     /// <summary>The board streams (design 4.11): wrapper 3.0 and firmware 1.1 or later.</summary>
     public bool CanStream => WrapperVersion >= HardwareImage.StreamVersion && Firmware >= HardwareImage.StreamFirmware;
@@ -57,7 +60,8 @@ public sealed class BoardLink(Stream stream) : IDisposable
         var info = new BoardInfo(
             BinaryPrimitives.ReadUInt32LittleEndian(p), BinaryPrimitives.ReadUInt32LittleEndian(p[4..]),
             BinaryPrimitives.ReadUInt32LittleEndian(p[8..]), BinaryPrimitives.ReadUInt32LittleEndian(p[12..]),
-            BinaryPrimitives.ReadUInt16LittleEndian(p[16..]), BinaryPrimitives.ReadUInt16LittleEndian(p[18..]));
+            BinaryPrimitives.ReadUInt16LittleEndian(p[16..]), BinaryPrimitives.ReadUInt16LittleEndian(p[18..]),
+            p.Length > 20 ? p[20] : 0);
         if (info.Id != BoardInfo.ExpectedId)
             throw new BoardException($"not a FANACOM board (id {info.Id:X8})");
         maxPayload = Math.Min(info.MaxPayload, 60_000);

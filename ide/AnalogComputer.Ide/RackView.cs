@@ -109,13 +109,16 @@ public sealed class RackLayout
         }
         Field("SCOPE", null, 4);
         Field("ANALOG INPUTS", ElementType.Input, cap.Inputs);
-        // the board's own periphery (design 6.11): switches, buttons, RGB LEDs
+        // the board's own periphery (design 6.11): switches, buttons, RGB LEDs; the MAX1000's button and LEDs
         {
             var parts = Enumerable.Range(0, cap.Switches).Select(i => (Name: $"SW{i}", Type: ElementType.Switch))
                 .Concat(Enumerable.Range(0, cap.Buttons).Select(i => (Name: $"BTN{i}", Type: ElementType.Button)))
-                .Concat(Enumerable.Range(0, cap.Leds).Select(i => (Name: $"LD{ElementType.Led.FirstNumber + i}", Type: ElementType.Led))).ToList();
+                .Concat(Enumerable.Range(0, cap.Leds).Select(i => (Name: $"LD{ElementType.Led.FirstNumber + i}", Type: ElementType.Led)))
+                .Concat(Enumerable.Range(0, cap.Lamps).Select(i => (Name: $"LED{i}", Type: ElementType.Lamp))).ToList();
+            if (parts.Count == 0)
+                goto rows;       // a machine without a periphery
             var r = new Rect(x, Margin, parts.Count * SlotWidth + 2 * Pad, RowHeight);
-            l.Fields.Add(new RackField(BoardSupport.BoardName, r, C("#2F5D45"), C("#1F4230")));
+            l.Fields.Add(new RackField(BoardSupport.BoardName(doc.Profile), r, C("#2F5D45"), C("#1F4230")));
             for (int i = 0; i < parts.Count; i++)
             {
                 var slot = new RackSlot(parts[i].Name, parts[i].Type, new Rect(r.X + Pad + i * SlotWidth, r.Y + Header, SlotWidth, AmpHeight));
@@ -124,6 +127,7 @@ public sealed class RackLayout
             }
             x = r.Right + Gap;
         }
+        rows:
         // the patch's rows
         var rack = doc.Rack ?? new RackSetup();
         int rows = rack.Rows + 1;
@@ -624,7 +628,7 @@ public sealed class RackView : FrameworkElement
         }
         var plate = RackLayout.NamePlate(slot);
         dc.DrawRoundedRectangle(Retro.Solid(Retro.Alpha(Colors.Black, el is null ? 0.15 : 0.35)), null, plate, 2, 2);
-        Center(slot.Element, 12.5, el is null ? Retro.Alpha(Cream, 0.55) : Cream, b.Y + 3);
+        Center(BoardSupport.Label(slot.Element, document.Profile), 12.5, el is null ? Retro.Alpha(Cream, 0.55) : Cream, b.Y + 3);
         var kind = slot.Type.Kind;
         if (kind is not (ElementKind.Potentiometer or ElementKind.Reference or ElementKind.Input) && !BoardSupport.IsBoard(kind) && el is null)
             Retro.Lamp(dc, RackLayout.LampOf(slot), 4.5, Retro.LampRed, false);
@@ -705,6 +709,19 @@ public sealed class RackView : FrameworkElement
                 {
                     var glow = Color.FromArgb((byte)(255 * Math.Min(1, 0.35 + peak)), (byte)(255 * cr / peak), (byte)(255 * cg / peak), (byte)(255 * cb / peak));
                     dc.DrawEllipse(new RadialGradientBrush(glow, Color.FromArgb(0, glow.R, glow.G, glow.B)), null, c, 12 + 8 * peak, 12 + 8 * peak);
+                }
+                break;
+            }
+            case ElementKind.Lamp:
+            {
+                // one colour: a lens that glows with its input
+                double v = document.WireAt(slot.Element, "in") is { } w && Editor?.ValueOf(w.From) is { } x ? Math.Clamp(x, 0, 1) : 0;
+                var c = new Point(b.X + b.Width / 2, b.Y + 160);
+                dc.DrawEllipse(Retro.Solid(Retro.C("#2A2C30")), Retro.Pen(Retro.Alpha(Colors.White, 0.15), 1), c, 12, 12);
+                if (v > 0.004)
+                {
+                    var glow = Color.FromArgb((byte)(255 * Math.Min(1, 0.35 + v)), 120, 190, 255);
+                    dc.DrawEllipse(new RadialGradientBrush(glow, Color.FromArgb(0, glow.R, glow.G, glow.B)), null, c, 12 + 8 * v, 12 + 8 * v);
                 }
                 break;
             }

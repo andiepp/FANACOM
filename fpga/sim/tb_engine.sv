@@ -2,6 +2,8 @@
 // every frame with the C# model, bit for bit: values, mode, run frames, overload lamps, peaks,
 // integrator states and generator phases. The file list is vectors/vectors.lst (run directory).
 // With +define+AXI the same checks go through the AXI4-Lite wrapper fanacom_top (design 4.9).
+// With +define+SERIAL they run on the entry board's serial engine ac_serial (design 4.12), which also
+// has every frame's clocks checked (K in the vector file).
 `timescale 1ns / 1ps
 
 module tb_engine;
@@ -16,7 +18,7 @@ module tb_engine;
     logic [63:0] rd_data;
     logic        idle, frame_done;
 
-    int errors, total_errors, frames_checked, max_clocks, sum_clocks, captures;
+    int errors, total_errors, frames_checked, max_clocks, sum_clocks, captures, k_clocks;
     logic [1:0]  mode_o;
     logic        ovl_o;
     int slots;
@@ -104,7 +106,11 @@ module tb_engine;
     logic        slot_we_o;
     logic [7:0]  slot_addr_o;
     logic [31:0] slot_val_o;
+`ifdef SERIAL
+    ac_serial dut (.*);
+`else
     ac_engine dut (.*);
+`endif
 
     task automatic push(input logic [15:0] a, input logic [63:0] d);
         wr_addr = a;  wr_data = d;  wr_valid = 1'b1;
@@ -170,7 +176,7 @@ module tb_engine;
             rst = 1'b1;
             repeat (4) @(posedge clk);
             #1 rst = 1'b0;
-            errors = 0;  frames_checked = 0;  max_clocks = 0;  sum_clocks = 0;  captures = 0;  title = file;
+            errors = 0;  frames_checked = 0;  max_clocks = 0;  sum_clocks = 0;  captures = 0;  title = file;  k_clocks = -1;
 
             while ($fscanf(fd, "%s", cmd) == 1) begin
                 if (cmd == "#") begin
@@ -178,6 +184,8 @@ module tb_engine;
                     title = line.substr(1, line.len() - 2);
                 end else if (cmd == "N") begin
                     code = $fscanf(fd, "%d", slots);
+                end else if (cmd == "K") begin
+                    code = $fscanf(fd, "%d", k_clocks);
                 end else if (cmd == "W") begin
                     logic [15:0] a;
                     code = $fscanf(fd, "%h %h", a, d);
@@ -196,6 +204,7 @@ module tb_engine;
                     if (d[31:0] != 32'(run_frames)) fail($sformatf("frame %0d: run frames %0d, model %0d", frames, d[31:0], run_frames));
                     read_one(16'h0303, d);
                     if (int'(d[31:0]) > max_clocks) max_clocks = d[31:0];
+                    if (k_clocks >= 0 && int'(d[31:0]) != k_clocks) fail($sformatf("frame %0d: %0d clocks, SerialImage %0d", frames, d[31:0], k_clocks));
                     sum_clocks += d[31:0];
                     read_block(16'h0000, slots);
                     for (int s = 0; s < slots; s++) begin

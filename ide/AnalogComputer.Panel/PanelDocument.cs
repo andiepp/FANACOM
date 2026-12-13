@@ -27,12 +27,13 @@ public sealed record ElementType(ElementKind Kind, string Prefix, string Title, 
     public static ElementType Switch { get; } = new(ElementKind.Switch, "SW", "Switch", 0, []);
     public static ElementType Button { get; } = new(ElementKind.Button, "BTN", "Button", 0, []);
     public static ElementType Led { get; } = new(ElementKind.Led, "LD", "LED", 4, [new("r", false), new("g", false), new("b", false)]);
+    public static ElementType Lamp { get; } = new(ElementKind.Lamp, "LED", "LED", 0, [new("in", false)]);
 
     public static IReadOnlyList<ElementType> All { get; } =
-        [Integrator, Summer, Potentiometer, Multiplier, Function, Comparator, Reference, Input, Generator, Switch, Button, Led];
+        [Integrator, Summer, Potentiometer, Multiplier, Function, Comparator, Reference, Input, Generator, Switch, Button, Led, Lamp];
 
     /// <summary>Every element has an output but the LEDs.</summary>
-    public bool HasOutput => Kind != ElementKind.Led;
+    public bool HasOutput => Kind is not (ElementKind.Led or ElementKind.Lamp);
 
     public static ElementType Of(ElementKind kind) => All.First(t => t.Kind == kind);
 
@@ -50,6 +51,7 @@ public sealed record ElementType(ElementKind Kind, string Prefix, string Title, 
         ElementKind.Switch => c.Switches,
         ElementKind.Button => c.Buttons,
         ElementKind.Led => c.Leds,
+        ElementKind.Lamp => c.Lamps,
         _ => int.MaxValue,
     };
 
@@ -163,7 +165,11 @@ public sealed class PanelDocument
     /// <summary>The rack of the patch (design 6.9); null until the IDE makes one (an older file has none).</summary>
     public RackSetup? Rack { get; set; }
 
-    public Capacity Capacity { get; } = Capacity.Default;
+    /// <summary>The machine the patch is built for (design 4.12): SIM's choice or the board's. Not saved with
+    /// the patch: the same patch runs on any machine it fits.</summary>
+    public BoardProfile Profile { get; set; } = BoardProfile.ArtyZ7;
+
+    public Capacity Capacity => Profile.Capacity;
 
     public PanelElement? Find(string name) => Elements.FirstOrDefault(e => e.Name == name);
 

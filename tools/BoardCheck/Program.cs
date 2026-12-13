@@ -9,6 +9,9 @@
 //   dotnet run --project tools/BoardCheck -- <port> patch       the startup patch (4.11): store, read back, run as at power-up, clear
 //   dotnet run --project tools/BoardCheck -- <port> keys [s]    switches, buttons, RGB LEDs (6.11): LED codes, then the keys by hand
 //
+// Every check runs on either board (design 4.12): the board's hello names it, and the check takes that
+// board's machine, image, inputs, pins, keys and LEDs. The MAX1000 has no stream and no startup patch.
+//
 // "vectors" is the RTL testbench over the serial port: every write, every frame stepped and compared.
 // "live" runs every example as a single run on the engine's own frame clock (1 µs or 2 µs) and compares
 // the capture of its scope channels and the integrator states with the model, sample for sample.
@@ -31,13 +34,13 @@ if (args[1] == "machine")
 using var link = Board.Connect(args[0], 3000);   // 4 Mbaud, or 921,600 for firmware 1.0
 var info = link.Info!;
 Console.WriteLine($"board: id {info.Id:X8}, wrapper {info.WrapperVersion:X8}, engine clock {info.ClockHz / 1e6:0} MHz, " +
-                  $"firmware {info.FirmwareText}, {info.CaptureSamples} capture samples, payload {info.MaxPayload}");
+                  $"firmware {info.FirmwareText}, {info.CaptureSamples} capture samples, payload {info.MaxPayload}, {info.Profile.Name}");
 
 return args[1] switch
 {
     "info" => 0,
-    "vectors" => Checks.Vectors(link),
-    "live" => Checks.Live(link),
+    "vectors" => Checks.Vectors(link, info.Profile),
+    "live" => Checks.Live(link, info.Profile),
     "io" => IoCheck.Run(link, info),
     "stream" => StreamCheck.Run(link, info),
     "patch" => PatchCheck.Run(link, info),
@@ -47,10 +50,11 @@ return args[1] switch
 
 static class Checks
 {
-    public static int Vectors(BoardLink link)
+    public static int Vectors(BoardLink link, BoardProfile profile)
     {
         string root = FindRoot();
-        var list = File.ReadAllLines(Path.Combine(root, "fpga", "sim", "vectors", "vectors.lst"));
+        // the serial engine has vectors of its own (tools/RtlVectors --serial): its small machine and table words
+        var list = File.ReadAllLines(Path.Combine(root, "fpga", "sim", profile.Engine == EngineKind.Serial ? "vectors_serial" : "vectors", "vectors.lst"));
         int totalErrors = 0;
         var watch = Stopwatch.StartNew();
         foreach (var file in list)
@@ -62,34 +66,45 @@ static class Checks
         return totalErrors == 0 ? 0 : 1;
     }
 
-    public static int Live(BoardLink link)
+    public static int Live(BoardLink link, BoardProfile profile)
     {
-        int totalErrors = 0;
+        int totalErrors = 0, skipped = 0;
         foreach (var ex in ExampleLibrary.All)
         {
             var doc = ex.Build();
+            bool small = profile != doc.Profile;
+            doc.Profile = profile;
             var (table, error) = PanelCompiler.Build(doc);
+            if (table is null && small)
+            {
+                // an example made for the full machine that the small one cannot hold
+                Console.WriteLine($"SKIP {ex.Title,-45} {error}");
+                skipped++;
+                continue;
+            }
             if (table is null)
             {
                 Console.WriteLine($"FAIL {ex.Title}: {error}");
                 totalErrors++;
                 continue;
             }
-            totalErrors += LiveRun(link, ex.Title, doc, table);
+            totalErrors += LiveRun(link, ex.Title, doc, table, profile);
         }
-        Console.WriteLine($"{(totalErrors == 0 ? "ALL PASS" : "FAILED")}: {ExampleLibrary.All.Count} examples, {totalErrors} mismatches");
+        Console.WriteLine($"{(totalErrors == 0 ? "ALL PASS" : "FAILED")}: {ExampleLibrary.All.Count - skipped} examples, {totalErrors} mismatches" +
+                          (skipped > 0 ? $", {skipped} too big for the {profile.Name}" : ""));
         return totalErrors == 0 ? 0 : 1;
     }
 
     /// <summary>One single run in real time: IC, OP for the example's OP time (at most 2 s), the capture from the run's start.</summary>
-    private static int LiveRun(BoardLink link, string title, PanelDocument doc, Table t)
+    private static int LiveRun(BoardLink link, string title, PanelDocument doc, Table t, BoardProfile profile)
     {
         var f = t.Formats;
         double opSeconds = Math.Min(doc.Run.OpSeconds, 2);
         long ic = Math.Max(1, (long)Math.Round(doc.Run.IcSeconds * f.FrameRate));
         long op = Math.Max(1, (long)Math.Round(opSeconds * f.FrameRate));
-        var cap = new CaptureModel { Decimation = Math.Max(1, (op + 3999) / 4000) };
-        cap.Length = (int)Math.Min(H.CaptureSamples, op / cap.Decimation);
+        int points = Math.Min(4000, profile.CaptureSamples);
+        var cap = new CaptureModel { Decimation = Math.Max(1, (op + points - 1) / points) };
+        cap.Length = (int)Math.Min(profile.CaptureSamples, op / cap.Decimation);
         string?[] names = doc.Scope.Channels;
         for (int c = 0; c < 4; c++)
             cap.Slots[c] = names[c] is { } n && t.HasSlot(n) ? t.SlotOf(n) : 0;
@@ -98,7 +113,7 @@ static class Checks
         // the board: set up in step mode, start the run, then the frame clock
         link.ResetEngine();
         var w = new List<HardwareWrite>();
-        w.AddRange(H.Load(t, 0));
+        w.AddRange(profile.Load(t, 0));
         w.AddRange(H.InitialValues(t));
         w.Add(new(H.ClearStates, 0xFFFFF));
         w.Add(new(H.Bank, 0));
@@ -112,7 +127,7 @@ static class Checks
         w.Add(new(H.Start, 2));
         link.WriteAll(w);
         var watch = Stopwatch.StartNew();
-        link.WriteOne(H.Period, (ulong)H.PeriodClocks(t));
+        link.WriteOne(H.Period, (ulong)profile.PeriodClocks(t));
 
         // the model meanwhile
         var e = new AnalogComputer.Engine.Engine(t, Integration.SemiImplicit);
@@ -158,7 +173,7 @@ static class Checks
                     break;
                 }
         }
-        var units = H.Units(t);
+        var units = profile.Units(t);
         for (int i = 0; i < t.Entries.Length; i++)
             if (t.Entries[i].Kind == OpKind.Integrator)
             {
@@ -191,7 +206,7 @@ static class Checks
 sealed class Replay(BoardLink link, string path)
 {
     private readonly List<HardwareWrite> pending = [];
-    private int errors, slots, frames;
+    private int errors, slots, frames, kClocks = -1;
     private string title = Path.GetFileName(path);
 
     private void Fail(string what)
@@ -243,6 +258,9 @@ sealed class Replay(BoardLink link, string path)
                 case "N":
                     slots = Int();
                     break;
+                case "K":
+                    kClocks = Int();        // the serial engine: the clocks of every frame, as SerialImage counts them
+                    break;
                 case "W":
                 {
                     int a = (int)Hex32();
@@ -266,6 +284,8 @@ sealed class Replay(BoardLink link, string path)
                     if (((w[0] >> 2) & 1) != anyOvl) Fail($"frame {frames}: any overload {(w[0] >> 2) & 1}, model {anyOvl}");
                     if (w[1] != frames) Fail($"frame count {w[1]}, model {frames}");
                     if (w[2] != runFrames) Fail($"frame {frames}: run frames {w[2]}, model {runFrames}");
+                    if (kClocks >= 0 && link.ReadOne(H.ReadLastClocks) is var lc && (long)lc != kClocks)
+                        Fail($"frame {frames}: {lc} clocks, SerialImage {kClocks}");
                     for (int s = 0; s < slots; s++)
                     {
                         uint x = Hex32();
@@ -342,6 +362,7 @@ sealed class Replay(BoardLink link, string path)
 static class MachineCheck
 {
     private static int errors;
+    private static BoardProfile profile = BoardProfile.ArtyZ7;
 
     private static void Check(bool ok, string what)
     {
@@ -349,6 +370,9 @@ static class MachineCheck
         if (!ok)
             errors++;
     }
+
+    /// <summary>A new patch for the connected board's machine.</summary>
+    private static PanelDocument NewDoc() => new() { Profile = profile };
 
     private static Snapshot? WaitFor(Board b, Func<Snapshot, bool> done, double seconds)
     {
@@ -369,7 +393,7 @@ static class MachineCheck
     {
         long ic = (long)Math.Round(doc.Run.IcSeconds * t.Formats.FrameRate), op = (long)Math.Round(doc.Run.OpSeconds * t.Formats.FrameRate);
         long dec = Math.Max(1, (op + 1999) / 2000);
-        var cap = new CaptureModel { Decimation = dec, Length = (int)Math.Min(H.CaptureSamples, (op - 1) / dec + 1) };
+        var cap = new CaptureModel { Decimation = dec, Length = (int)Math.Min(profile.CaptureSamples, (op - 1) / dec + 1) };
         for (int c = 0; c < 4; c++)
             cap.Slots[c] = doc.Scope.Channels[c] is { } n && t.HasSlot(n) ? t.SlotOf(n) : 0;
         cap.Arm(CaptureModel.AtRunStart);
@@ -451,12 +475,13 @@ static class MachineCheck
     public static int Run(string port)
     {
         using var b = Board.Open(port);
-        Console.WriteLine($"{b.Name}: firmware {b.Info?.FirmwareText}");
+        profile = b.Profile;
+        Console.WriteLine($"{b.Name}: firmware {b.Info?.FirmwareText}, {profile.Name}");
 
         // the outputs (4.10): a scope channel that is off stays at 0 (code 32768), one that is on follows its slot
         if (b.OutsideWorld)
         {
-            var gen = new PanelDocument();
+            var gen = NewDoc();
             var g1 = gen.Add(ElementType.Generator, 0, 0);
             g1.Frequency = 200;
             g1.Setting = 0.8;
@@ -477,6 +502,7 @@ static class MachineCheck
         // REP: every run starts a sweep; the sweep is the model's run, sample for sample
         var ex = ExampleLibrary.All[0];
         var doc = ex.Build();
+        doc.Profile = profile;
         doc.Run.OpSeconds = 0.2;
         doc.Run.IcSeconds = 0.01;
         b.Apply(doc);
@@ -486,13 +512,13 @@ static class MachineCheck
         CompareRun(s?.Finished[0], doc, "REP sweep = the model's run");
         if (s is not null)
         {
-            double rate = FrameRate(b);
-            Check(s.Values.All(v => !double.IsNaN(v)) && Math.Abs(rate / 1e6 - 1) < 0.02,
-                string.Create(CultureInfo.InvariantCulture, $"values and real time: {rate / 1e6:0.000} M frames a second"));
+            double rate = FrameRate(b), want = s.Table.Formats.FrameRate;
+            Check(s.Values.All(v => !double.IsNaN(v)) && Math.Abs(rate / want - 1) < 0.02,
+                string.Create(CultureInfo.InvariantCulture, $"values and real time: {rate / 1e6:0.000} M frames a second (frame {1e6 / want:0} µs)"));
         }
 
         // a turned potentiometer in REP (G1 -> P1 -> S1, +1 -> P2 -> S1): the next sweep is the model's run at the new setting
-        var knob = new PanelDocument();
+        var knob = NewDoc();
         var g = knob.Add(ElementType.Generator, 0, 0);
         g.Frequency = 500;
         g.Setting = 0.5;
@@ -544,12 +570,13 @@ static class MachineCheck
             Check(b.Fault is null && !b.Lost, $"manual OP, potentiometer {pot.Name} turned to {pot.Setting:0.###}: fault {b.Fault ?? "none"}");
         }
 
-        // a patch for the 2 µs frame: the board's period follows, machine time stays right
-        var chain = new PanelDocument();
+        // a patch for a longer frame (2 µs on the Arty, 5 µs on the MAX1000): the board's period follows, machine time stays right
+        var chain = NewDoc();
         chain.Add(ElementType.Reference, 0, 0);
         chain.Add(ElementType.Integrator, 100, 0);
         chain.Connect("R1", "I1", "in1");
-        for (int k = 1; k <= 24; k++)
+        int chainLength = profile.Engine == EngineKind.Serial ? 16 : 24;
+        for (int k = 1; k <= chainLength; k++)
         {
             chain.Add(ElementType.Summer, 100 * k, 200);
             chain.Connect(k == 1 ? "R1" : $"S{k - 1}", $"S{k}", "in1");
@@ -559,10 +586,11 @@ static class MachineCheck
         Thread.Sleep(200);
         b.OP();
         Thread.Sleep(1500);
-        s = WaitFor(b, x => x.Table.Formats.FrameSeconds == 2e-6 && x.RunTime > 1, 5);
+        double longer = profile.FrameChoices[1];
+        s = WaitFor(b, x => x.Table.Formats.FrameSeconds == longer && x.RunTime > 1, 5);
         double frameRate = s is not null ? FrameRate(b) : 0;
-        Check(s is not null && s.Table.Formats.FrameSeconds == 2e-6 && Math.Abs(frameRate - 5e5) < 1e4,
-            string.Create(CultureInfo.InvariantCulture, $"2 µs frame: about {frameRate / 1e3:0} k frames a second, run time {s?.RunTime:0.00} s"));
+        Check(s is not null && s.Table.Formats.FrameSeconds == longer && Math.Abs(frameRate * longer - 1) < 0.02,
+            string.Create(CultureInfo.InvariantCulture, $"{longer * 1e6:0} µs frame: about {frameRate / 1e3:0} k frames a second, run time {s?.RunTime:0.00} s"));
         b.IC();
         Thread.Sleep(200);
         Console.WriteLine($"{(errors == 0 ? "ALL PASS" : "FAILED")}: machine check, {errors} failures");
@@ -583,14 +611,17 @@ static class IoCheck
 
     public static int Run(BoardLink link, BoardInfo info)
     {
-        if (info.WrapperVersion < H.OutsideWorldVersion)
+        var profile = info.Profile;
+        bool serial = profile.Engine == EngineKind.Serial;
+        if (!serial && info.WrapperVersion < H.OutsideWorldVersion)
         {
             Console.WriteLine($"FAIL the board's wrapper {info.WrapperVersion:X8} has no outside world (needs {H.OutsideWorldVersion:X8})");
             return 1;
         }
-        // A0..A8 into summers, so each has a slot; C1 switches +1/-1 on a 1234.5 Hz sine
-        var doc = new PanelDocument();
-        for (int n = 0; n < H.AnalogInputs; n++)
+        // A0..A8 (MAX1000: A0..A7) into summers, so each has a slot; C1 switches +1/-1 on a 1234.5 Hz sine
+        int inputs = profile.AnalogInputs, pins = profile.ComparatorPins;
+        var doc = new PanelDocument { Profile = profile };
+        for (int n = 0; n < inputs; n++)
         {
             doc.Add(ElementType.Input, 0, 60 * n);
             doc.Add(ElementType.Summer, 150, 60 * n);
@@ -606,40 +637,41 @@ static class IoCheck
         doc.Connect("R1", "C1", "a");
         doc.Connect("R2", "C1", "b");
         var t = PanelCompiler.Build(doc).Table!;
-        int[] inSlot = [.. Enumerable.Range(0, H.AnalogInputs).Select(n => t.SlotOf($"A{n}"))];
+        int[] inSlot = [.. Enumerable.Range(0, inputs).Select(n => t.SlotOf($"A{n}"))];
         int sC = t.SlotOf("C1"), sP = t.SlotOf("R1"), sM = t.SlotOf("R2");
 
         link.ResetEngine();
         var w = new List<HardwareWrite>();
-        w.AddRange(H.Load(t, 0));
+        w.AddRange(profile.Load(t, 0));
         w.AddRange(H.InitialValues(t));
         w.Add(new(H.ClearStates, 0xFFFFF));
         w.Add(new(H.Bank, 0));
         w.Add(new(H.CaptureSlots, (ulong)(inSlot[0] | sC << 8 | sP << 16 | sM << 24)));
-        for (int n = 0; n < H.AnalogInputs; n++)
+        for (int n = 0; n < inputs; n++)
             w.Add(new(H.InputMap + n, H.InputWord(inSlot[n], true)));
         w.Add(new(H.PinMap, H.PinWord(sC, true)));
-        w.Add(new(H.Period, (ulong)H.PeriodClocks(t)));
+        w.Add(new(H.Period, (ulong)profile.PeriodClocks(t)));
         w.Add(new(H.Mode, (ulong)Mode.OP));
         link.WriteAll(w);
         Thread.Sleep(100);
 
-        // every input converts, about 87 kS/s each
+        // every input converts: about 87 kS/s each on the Arty, 31 kS/s on the MAX1000 (1 MS/s, 4 conversions an input, 8 inputs)
+        double nominal = serial ? 1e6 / 32 : 87e3;
         var watch = Stopwatch.StartNew();
-        var c0 = link.ReadBlock(H.InputMap, H.AnalogInputs);
+        var c0 = link.ReadBlock(H.InputMap, inputs);
         Thread.Sleep(300);
-        var c1 = link.ReadBlock(H.InputMap, H.AnalogInputs);
+        var c1 = link.ReadBlock(H.InputMap, inputs);
         double dt = watch.Elapsed.TotalSeconds;
-        for (int n = 0; n < H.AnalogInputs; n++)
+        for (int n = 0; n < inputs; n++)
         {
-            double rate = (ushort)((c1[n] >> 16) - (c0[n] >> 16)) / dt;    // the count is 16 bits: wraps after 0.75 s
-            double volts = (c1[n] & 0xFFFF) / 65536.0 * (n < 6 ? 3.32 : 1.0);
-            Check(rate > 50e3 && rate < 150e3, string.Create(CultureInfo.InvariantCulture,
-                $"A{n}: {rate / 1e3:0.0} kS/s, result {c1[n] & 0xFFFF:X4} ({volts:0.000} V {(n < 6 ? "at the pin" : "between the pins")})"));
+            double rate = (ushort)((c1[n] >> 16) - (c0[n] >> 16)) / dt;    // the count is 16 bits: wraps after 0.75 s (Arty)
+            double volts = (c1[n] & 0xFFFF) / 65536.0 * (serial || n < 6 ? 3.3 : 1.0);
+            Check(rate > nominal * 0.6 && rate < nominal * 1.6, string.Create(CultureInfo.InvariantCulture,
+                $"A{n}: {rate / 1e3:0.0} kS/s, result {c1[n] & 0xFFFF:X4} ({volts:0.000} V {(serial || n < 6 ? "at the pin" : "between the pins")})"));
         }
 
         // the slot holds the result as Q2.30 (read right after the result: an open input wanders a little)
-        for (int n = 0; n < H.AnalogInputs; n++)
+        for (int n = 0; n < inputs; n++)
         {
             var r = link.ReadAll([H.InputMap + n, H.ReadValue + inSlot[n]]);
             double expect = H.InputValue((int)(r[0] & 0xFFFF)) / (double)(1L << 30);
@@ -665,9 +697,9 @@ static class IoCheck
             high += (int)(p >> 16) & 1;
             mapOk &= (p & 0x1FF) == (ulong)(0x100 | sC);
         }
-        var others = link.ReadBlock(H.PinMap + 1, 3);
+        var others = link.ReadBlock(H.PinMap + 1, pins - 1);
         Check(mapOk && high > reads / 5 && high < reads * 4 / 5 && others.All(x => (x >> 16 & 1) == 0),
-            $"pin IO4 on C1: high in {high} of {reads} reads; IO5..IO7 low");
+            serial ? $"pin D12 on C1: high in {high} of {reads} reads; D13 low" : $"pin IO4 on C1: high in {high} of {reads} reads; IO5..IO7 low");
 
         link.WriteOne(H.Mode, (ulong)Mode.IC);
         Console.WriteLine($"{(errors == 0 ? "ALL PASS" : "FAILED")}: outside world, {errors} failures");
@@ -832,7 +864,9 @@ static class KeysCheck
 {
     public static int Run(BoardLink link, BoardInfo info, double seconds)
     {
-        if (info.WrapperVersion < H.BoardSupportVersion)
+        var profile = info.Profile;
+        bool serial = profile.Engine == EngineKind.Serial;
+        if (!serial && info.WrapperVersion < H.BoardSupportVersion)
         {
             Console.WriteLine($"FAIL the board's wrapper {info.WrapperVersion:X8} has no board support (needs {H.BoardSupportVersion:X8})");
             return 1;
@@ -843,90 +877,104 @@ static class KeysCheck
             Console.WriteLine($"{(ok ? "PASS" : "FAIL")} {what}");
             errors += ok ? 0 : 1;
         }
-        string[] keys = ["SW0", "SW1", "BTN0", "BTN1", "BTN2", "BTN3"];
-        string[] colours = ["LD4 red", "LD4 green", "LD4 blue", "LD5 red", "LD5 green", "LD5 blue"];
+        // the Arty: SW0, SW1, BTN0..BTN3 and six colours; the MAX1000: its button (BTN0, printed USER) and LED0..LED7
+        string[] keys = serial ? ["BTN0"] : ["SW0", "SW1", "BTN0", "BTN1", "BTN2", "BTN3"];
+        string[] colours = serial ? [.. Enumerable.Range(0, 8).Select(i => $"LED{i}")] : ["LD4 red", "LD4 green", "LD4 blue", "LD5 red", "LD5 green", "LD5 blue"];
+        int nk = keys.Length, nc = colours.Length;
+        int negative = serial ? -1 : 1;                 // SW1 with off value -1
 
-        // the keys as SIM's elements, each into a summer (a slot each); A0..A5 as six host-written value slots
-        var doc = new PanelDocument();
-        for (int k = 0; k < keys.Length; k++)
+        // the keys as SIM's elements, each into a summer (a slot each); A0.. as host-written value slots, one for each colour
+        var doc = new PanelDocument { Profile = profile };
+        for (int k = 0; k < nk; k++)
         {
-            doc.Add(k < 2 ? ElementType.Switch : ElementType.Button, 0, 60 * k, keys[k]);
+            doc.Add(keys[k].StartsWith("SW", StringComparison.Ordinal) ? ElementType.Switch : ElementType.Button, 0, 60 * k, keys[k]);
             doc.Add(ElementType.Summer, 150, 60 * k, $"S{k + 1}");
             doc.Connect(keys[k], $"S{k + 1}", "in1");
-            doc.Add(ElementType.Input, 300, 60 * k);
-            doc.Add(ElementType.Summer, 450, 60 * k, $"S{k + 7}");
-            doc.Connect($"A{k}", $"S{k + 7}", "in1");
+        }
+        for (int j = 0; j < nc; j++)
+        {
+            doc.Add(ElementType.Input, 300, 60 * j);
+            doc.Add(ElementType.Summer, 450, 60 * j, $"S{nk + j + 1}");
+            doc.Connect($"A{j}", $"S{nk + j + 1}", "in1");
         }
         var t = PanelCompiler.Build(doc).Table!;
         int[] keySlot = [.. keys.Select(t.SlotOf)];
-        int[] valSlot = [.. Enumerable.Range(0, 6).Select(n => t.SlotOf($"A{n}"))];
+        int[] valSlot = [.. Enumerable.Range(0, nc).Select(n => t.SlotOf($"A{n}"))];
 
         link.ResetEngine();
         var w = new List<HardwareWrite>();
-        w.AddRange(H.Load(t, 0));
+        w.AddRange(profile.Load(t, 0));
         w.AddRange(H.InitialValues(t));
         w.Add(new(H.ClearStates, 0xFFFFF));
         w.Add(new(H.Bank, 0));
-        w.Add(new(H.Period, (ulong)H.PeriodClocks(t)));
-        for (int k = 0; k < keys.Length; k++)
-            w.Add(new(H.KeyMap + k, H.KeyWord(keySlot[k], true, k == 1)));     // SW1 with off value -1
-        for (int j = 0; j < 6; j++)
+        w.Add(new(H.Period, (ulong)profile.PeriodClocks(t)));
+        for (int k = 0; k < nk; k++)
+            w.Add(new(H.KeyMap + k, H.KeyWord(keySlot[k], true, k == negative)));
+        for (int j = 0; j < nc; j++)
             w.Add(new(H.LedMap + j, H.LedWord(valSlot[j], true)));
         w.Add(new(H.Mode, (ulong)Mode.IC));
         link.WriteAll(w);
         Thread.Sleep(100);
 
         // the maps read back; each key's slot holds +1 or its off value, as its pin says
-        var km = link.ReadBlock(H.KeyMap, keys.Length);
-        for (int k = 0; k < keys.Length; k++)
+        var km = link.ReadBlock(H.KeyMap, nk);
+        for (int k = 0; k < nk; k++)
         {
             bool on = (km[k] >> 16 & 1) != 0;
             int value = (int)(uint)link.ReadOne(H.ReadValue + keySlot[k]);
-            int expect = on ? 1 << 30 : k == 1 ? -(1 << 30) : 0;
-            Check((km[k] & 0x3FF) == H.KeyWord(keySlot[k], true, k == 1) && value == expect,
+            int expect = on ? 1 << 30 : k == negative ? -(1 << 30) : 0;
+            Check((km[k] & 0x3FF) == H.KeyWord(keySlot[k], true, k == negative) && value == expect,
                 $"{keys[k]}: map {km[k] & 0x3FF:X3}, now {(on ? "on" : "off")}, slot {value / (double)(1 << 30):+0.00;-0.00;0}");
         }
 
         // each colour in turn: full, then half; its code and a look at the board
-        for (int j = 0; j < 6; j++)
+        for (int j = 0; j < nc; j++)
         {
             foreach (int v in new[] { 1 << 30, 1 << 29 })
             {
                 var lw = new List<HardwareWrite>();
-                for (int n = 0; n < 6; n++)
+                for (int n = 0; n < nc; n++)
                     lw.Add(new(H.Value + valSlot[n], (ulong)(uint)(n == j ? v : 0)));
                 link.WriteAll(lw);
                 Thread.Sleep(v == 1 << 30 ? 900 : 600);
-                var codes = link.ReadBlock(H.LedMap, 6);
-                bool ok = Enumerable.Range(0, 6).All(n => (int)(codes[n] >> 16) == (n == j ? H.LedCode(v) : 0));
+                var codes = link.ReadBlock(H.LedMap, nc);
+                bool ok = Enumerable.Range(0, nc).All(n => (int)(codes[n] >> 16) == (n == j ? profile.LedCode(v) : 0));
                 Check(ok, $"{colours[j]} {(v == 1 << 30 ? "full" : "half")}: code {codes[j] >> 16:X4}, the others dark");
             }
         }
-        link.WriteAll([.. Enumerable.Range(0, 6).Select(n => new HardwareWrite(H.Value + valSlot[n], 0))]);
+        link.WriteAll([.. Enumerable.Range(0, nc).Select(n => new HardwareWrite(H.Value + valSlot[n], 0))]);
 
         // by hand: every key lights one colour by itself (the LED shows the key's own slot)
-        for (int j = 0; j < 6; j++)
+        for (int j = 0; j < nk; j++)
             link.WriteOne(H.LedMap + j, H.LedWord(keySlot[j], true));
-        for (int k = 0; k < keys.Length; k++)
+        for (int k = 0; k < nk; k++)
             link.WriteOne(H.KeyMap + k, H.KeyWord(keySlot[k], true, false));
         Console.WriteLine();
-        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"now flip SW0, SW1 and press BTN0..BTN3, each at least once ({seconds:0} s):"));
-        Console.WriteLine("  SW0 = LD4 red, SW1 = LD4 green, BTN0 = LD4 blue, BTN1 = LD5 red, BTN2 = LD5 green, BTN3 = LD5 blue");
-        var seenOn = new bool[keys.Length];
-        var seenOff = new bool[keys.Length];
-        var last = new bool?[keys.Length];
+        if (serial)
+        {
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"now press and release the button USER at least once ({seconds:0} s):"));
+            Console.WriteLine("  USER = LED0");
+        }
+        else
+        {
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"now flip SW0, SW1 and press BTN0..BTN3, each at least once ({seconds:0} s):"));
+            Console.WriteLine("  SW0 = LD4 red, SW1 = LD4 green, BTN0 = LD4 blue, BTN1 = LD5 red, BTN2 = LD5 green, BTN3 = LD5 blue");
+        }
+        var seenOn = new bool[nk];
+        var seenOff = new bool[nk];
+        var last = new bool?[nk];
         bool agree = true;
         var watch = Stopwatch.StartNew();
         while (watch.Elapsed.TotalSeconds < seconds && !seenOn.Zip(seenOff).All(x => x.First && x.Second))
         {
-            var m = link.ReadBlock(H.KeyMap, keys.Length);
-            var l = link.ReadBlock(H.LedMap, 6);
-            for (int k = 0; k < keys.Length; k++)
+            var m = link.ReadBlock(H.KeyMap, nk);
+            var l = link.ReadBlock(H.LedMap, nk);
+            for (int k = 0; k < nk; k++)
             {
                 bool on = (m[k] >> 16 & 1) != 0;
                 (on ? seenOn : seenOff)[k] = true;
                 if (last[k] != on)
-                    Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"  {watch.Elapsed.TotalSeconds,5:0.0} s  {keys[k],-4} {(on ? "on" : "off")}"));
+                    Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"  {watch.Elapsed.TotalSeconds,5:0.0} s  {BoardSupport.Label(keys[k], profile),-4} {(on ? "on" : "off")}"));
                 last[k] = on;
                 // the LED follows within a refresh: compare once the key has stayed put for a read
                 if (m[k] == link.ReadOne(H.KeyMap + k) && (l[k] >> 16 == 0xFFFF) != on && (link.ReadOne(H.LedMap + k) >> 16 == 0xFFFF) != on)
@@ -934,13 +982,13 @@ static class KeysCheck
             }
             Thread.Sleep(20);
         }
-        for (int k = 0; k < keys.Length; k++)
-            Check(seenOn[k] && seenOff[k], $"{keys[k]}: seen {(seenOn[k] && seenOff[k] ? "on and off" : seenOn[k] ? "on only" : "off only")}");
+        for (int k = 0; k < nk; k++)
+            Check(seenOn[k] && seenOff[k], $"{BoardSupport.Label(keys[k], profile)}: seen {(seenOn[k] && seenOff[k] ? "on and off" : seenOn[k] ? "on only" : "off only")}");
         Check(agree, "the LEDs followed the keys");
 
-        for (int j = 0; j < 6; j++)
+        for (int j = 0; j < nc; j++)
             link.WriteOne(H.LedMap + j, 0);
-        for (int k = 0; k < keys.Length; k++)
+        for (int k = 0; k < nk; k++)
             link.WriteOne(H.KeyMap + k, 0);
         link.ResetEngine();
         Console.WriteLine($"{(errors == 0 ? "ALL PASS" : "FAILED")}: switches, buttons and LEDs, {errors} failures");

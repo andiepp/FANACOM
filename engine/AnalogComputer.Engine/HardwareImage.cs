@@ -147,10 +147,13 @@ public static class HardwareImage
         (uint)unit | ((ulong)(uint)e.OutSlot << 4) | ((ulong)e.Kind << 12) | (last ? 1UL << 15 : 0) | (first ? 1UL << 16 : 0);
 
     /// <summary>The physical integrator or generator of an entry (I1 → 0, G2 → 1), as the state lives in the machine's units.</summary>
-    public static int[] Units(Table t)
+    public static int[] Units(Table t) => Units(t, Integrators, Generators);
+
+    /// <summary>The units of a machine with the given numbers of integrators and generators.</summary>
+    public static int[] Units(Table t, int integrators, int generators)
     {
         var units = new int[t.Entries.Length];
-        foreach (var (kind, prefix, count) in new[] { (OpKind.Integrator, "I", Integrators), (OpKind.Generator, "G", Generators) })
+        foreach (var (kind, prefix, count) in new[] { (OpKind.Integrator, "I", integrators), (OpKind.Generator, "G", generators) })
         {
             var used = new HashSet<int>();
             var later = new List<int>();

@@ -113,4 +113,65 @@ public class BoardSupportTests
         Assert.Contains(bsp!, x => x.Address == H.LedMap && x.Data == H.LedWord(table.SlotOf("S2"), true));        // LD4 r = 1 - x
         Assert.Equal(12, bsp!.Count - old!.Count);
     }
+
+    [Fact]
+    public void TheMax1000HasItsButtonAndEightOneColourLeds()
+    {
+        var doc = new PanelDocument { Profile = BoardProfile.Max1000 };
+        Assert.Equal("BTN0", doc.Add(ElementType.Button, 0, 0).Name);
+        Assert.Throws<PatchException>(() => doc.Add(ElementType.Button, 0, 0));      // one button: USER
+        Assert.Throws<PatchException>(() => doc.Add(ElementType.Switch, 0, 0));      // no switches
+        Assert.Throws<PatchException>(() => doc.Add(ElementType.Led, 0, 0));         // no RGB LED
+        Assert.Equal("LED0", doc.Add(ElementType.Lamp, 0, 0).Name);
+        Assert.Equal("LED7", doc.Add(ElementType.Lamp, 0, 0, "LED7").Name);
+        Assert.Throws<PatchException>(() => doc.Add(ElementType.Lamp, 0, 0, "LED8"));
+        Assert.Throws<PatchException>(() => new PanelDocument().Add(ElementType.Lamp, 0, 0));   // the Arty has none
+        Assert.False(ElementType.Lamp.HasOutput);
+        Assert.Equal(7, BoardSupport.ColourIndex(doc["LED7"], "in"));
+        Assert.Equal(0, BoardSupport.KeyIndex(doc["BTN0"], BoardProfile.Max1000));
+        Assert.Equal("USER", BoardSupport.Label("BTN0", BoardProfile.Max1000));
+        Assert.Equal("BTN0", BoardSupport.Label("BTN0", BoardProfile.ArtyZ7));
+        Assert.Equal("MAX1000", BoardSupport.BoardName(BoardProfile.Max1000));
+        Assert.Equal((1, 8), (BoardProfile.Max1000.KeyMaps, BoardProfile.Max1000.LedMaps));
+        Assert.Equal((6, 6), (BoardProfile.ArtyZ7.KeyMaps, BoardProfile.ArtyZ7.LedMaps));
+    }
+
+    [Fact]
+    public void TheMax1000sMapsAndLedCodes()
+    {
+        // the button into a summer; G1 on LED2 (a slot of its own for the LED), the button on LED5
+        var doc = new PanelDocument { Profile = BoardProfile.Max1000 };
+        doc.Add(ElementType.Button, 0, 0).OffValue = -1;
+        doc.Add(ElementType.Summer, 100, 0);
+        doc.Add(ElementType.Generator, 0, 100);
+        doc.Add(ElementType.Lamp, 200, 0, "LED2");
+        doc.Add(ElementType.Lamp, 200, 100, "LED5");
+        doc.Connect("BTN0", "S1", "in1");
+        doc.Connect("G1", "LED2", "in");
+        doc.Connect("BTN0", "LED5", "in");
+        var (table, error) = PanelCompiler.Build(doc);
+        Assert.True(table is not null, error);
+        var w = BoardSupport.MapWrites(doc, table!, BoardProfile.Max1000);
+        Assert.Equal(1 + 8, w.Count);
+        Assert.Equal(new HardwareWrite(H.KeyMap, H.KeyWord(table!.SlotOf("BTN0"), true, true)), w[0]);
+        Assert.Equal(new HardwareWrite(H.LedMap + 2, H.LedWord(table.SlotOf("G1"), true)), w[1 + 2]);
+        Assert.Equal(new HardwareWrite(H.LedMap + 5, H.LedWord(table.SlotOf("BTN0"), true)), w[1 + 5]);
+        Assert.All(w.Where((_, i) => i is not (0 or 3 or 6)), x => Assert.Equal(0UL, x.Data));
+        Assert.Contains("LED2", Equations.Text(doc));
+
+        // the MAX1000 keeps 8 bits of an LED's value and reads them twice
+        var max = BoardProfile.Max1000;
+        Assert.Equal(0xFFFF, max.LedCode(1 << 30));
+        Assert.Equal(0x8080, max.LedCode(1 << 29));
+        Assert.Equal(0, max.LedCode(-1));
+        Assert.Equal(0x0101, max.LedCode(1 << 22));
+        Assert.Equal(H.LedCode(1 << 29), BoardProfile.ArtyZ7.LedCode(1 << 29));
+    }
+
+    [Fact]
+    public void TheHelloNamesTheBoard()
+    {
+        Assert.Same(BoardProfile.Max1000, new BoardInfo(BoardInfo.ExpectedId, 0x00010000, 100_000_000, 0x00010000, 1024, 2048, 1).Profile);
+        Assert.Same(BoardProfile.ArtyZ7, new BoardInfo(BoardInfo.ExpectedId, 0x00030001, 200_000_000, 0x00010001, 4096, 60000).Profile);
+    }
 }
