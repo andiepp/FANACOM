@@ -7,7 +7,22 @@ public sealed record BoardInfo(uint Id, uint WrapperVersion, uint ClockHz, uint 
 {
     public const uint ExpectedId = 0x46414E41;   // "FANA"
     public string FirmwareText => $"{Firmware >> 16}.{Firmware & 0xFFFF}";
+
+    /// <summary>The board streams (design 4.11): wrapper 3.0 and firmware 1.1 or later.</summary>
+    public bool CanStream => WrapperVersion >= HardwareImage.StreamVersion && Firmware >= HardwareImage.StreamFirmware;
+
+    /// <summary>The firmware keeps a startup patch in the flash (1.1 or later).</summary>
+    public bool CanStorePatch => Firmware >= HardwareImage.StreamFirmware;
 }
+
+/// <summary>A batch of stream samples (command 0x08): four 16-bit channels each, 1 MU = 16,384.</summary>
+public sealed record StreamBatch(int LostInFifo, int LostInRing, short[] A, short[] B, short[] C, short[] D)
+{
+    public int Count => A.Length;
+}
+
+/// <summary>What the flash holds as startup patch (command 0x0A, info).</summary>
+public sealed record StartupPatchInfo(bool Stored, int Length, uint Crc);
 
 public sealed class BoardException(string message) : Exception(message);
 
@@ -20,10 +35,15 @@ public sealed class BoardException(string message) : Exception(message);
 public sealed class BoardLink(Stream stream) : IDisposable
 {
     public const byte Sof = 0xA5;
-    public const byte Hello = 0x01, Write = 0x02, Read = 0x03, ReadBlockCmd = 0x04, Reset = 0x05, WriteBlockCmd = 0x06, ReadRangesCmd = 0x07;
+    public const byte Hello = 0x01, Write = 0x02, Read = 0x03, ReadBlockCmd = 0x04, Reset = 0x05, WriteBlockCmd = 0x06, ReadRangesCmd = 0x07,
+        StreamCmd = 0x08, StreamStartCmd = 0x09, PatchCmd = 0x0A;
 
-    /// <summary>The serial port's speed the ARM program sets.</summary>
-    public const int Baud = 921_600;
+    /// <summary>The serial port's speed the ARM program sets: firmware 1.1 (design 4.11); 1.0 ran at <see cref="LegacyBaud"/>.</summary>
+    public const int Baud = 4_000_000;
+    public const int LegacyBaud = 921_600;
+
+    /// <summary>The flash address of the startup patch (for the record; the firmware owns it).</summary>
+    public const int PatchFlashAddress = 0xF00000;
 
     private int maxPayload = 4096;     // until the board says more
 
@@ -151,6 +171,93 @@ public sealed class BoardLink(Stream stream) : IDisposable
         for (int i = 0; i < total; i++)
             result[i] = BinaryPrimitives.ReadUInt32LittleEndian(p[(4 * i)..]);
         return result;
+    }
+
+    /// <summary>Starts the stream with a decimation (OP frames per sample; 0 stops it); empties the FIFO and the ring.</summary>
+    public void StreamStart(long decimation) =>
+        Transact(StreamStartCmd, BitConverter.GetBytes((uint)Math.Clamp(decimation, 0, uint.MaxValue)));
+
+    /// <summary>The stream's samples so far, at most <paramref name="most"/> (0: as many as one answer takes).</summary>
+    public StreamBatch StreamRead(int most = 0)
+    {
+        var b = new byte[2];
+        BinaryPrimitives.WriteUInt16LittleEndian(b, (ushort)Math.Clamp(most, 0, 65535));
+        var p = Transact(StreamCmd, b);
+        if (p.Length < 6)
+            throw new BoardException("short stream answer");
+        int n = BinaryPrimitives.ReadUInt16LittleEndian(p[4..]);
+        if (p.Length != 6 + 8 * n)
+            throw new BoardException("wrong length of a stream answer");
+        var ch = new short[4][];
+        for (int c = 0; c < 4; c++)
+            ch[c] = new short[n];
+        for (int i = 0; i < n; i++)
+            for (int c = 0; c < 4; c++)
+                ch[c][i] = BinaryPrimitives.ReadInt16LittleEndian(p[(6 + 8 * i + 2 * c)..]);
+        return new StreamBatch(BinaryPrimitives.ReadUInt16LittleEndian(p), BinaryPrimitives.ReadUInt16LittleEndian(p[2..]), ch[0], ch[1], ch[2], ch[3]);
+    }
+
+    /// <summary>
+    /// Stores engine writes as the board's startup patch (design 4.11): the ARM program runs them at
+    /// power-up. Erasing and programming the flash takes up to a few seconds.
+    /// </summary>
+    public void StoreStartupPatch(IReadOnlyList<HardwareWrite> writes)
+    {
+        var records = new byte[10 * writes.Count];
+        for (int i = 0; i < writes.Count; i++)
+        {
+            BinaryPrimitives.WriteUInt16LittleEndian(records.AsSpan(10 * i), (ushort)writes[i].Address);
+            BinaryPrimitives.WriteUInt64LittleEndian(records.AsSpan(10 * i + 2), writes[i].Data);
+        }
+        Transact(PatchCmd, [1, .. BitConverter.GetBytes(records.Length)]);
+        int chunk = Math.Min(maxPayload - 5, 32_000);
+        for (int at = 0; at < records.Length; at += chunk)
+        {
+            int n = Math.Min(chunk, records.Length - at);
+            Transact(PatchCmd, [2, .. BitConverter.GetBytes(at), .. records.AsSpan(at, n)]);
+        }
+        Slow(() => Transact(PatchCmd, [3, .. BitConverter.GetBytes(Crc32(records))]));
+    }
+
+    /// <summary>Erases the startup patch: the board starts in IC with nothing loaded.</summary>
+    public void ClearStartupPatch() => Slow(() => Transact(PatchCmd, [4]));
+
+    public StartupPatchInfo ReadStartupPatchInfo()
+    {
+        var p = Transact(PatchCmd, [5]);
+        if (p.Length != 9)
+            throw new BoardException("wrong length of a patch info answer");
+        return new StartupPatchInfo(p[0] != 0, BinaryPrimitives.ReadInt32LittleEndian(p[1..]), BinaryPrimitives.ReadUInt32LittleEndian(p[5..]));
+    }
+
+    /// <summary>Runs the stored startup patch now, as the board does at power-up (after an engine reset).</summary>
+    public void RunStartupPatch() => Transact(PatchCmd, [6]);
+
+    /// <summary>A command that waits on the flash: a longer read timeout meanwhile.</summary>
+    private void Slow(Action action)
+    {
+        int old = stream.CanTimeout ? stream.ReadTimeout : -1;
+        if (stream.CanTimeout)
+            stream.ReadTimeout = Math.Max(old, 30_000);
+        try { action(); }
+        finally
+        {
+            if (stream.CanTimeout)
+                stream.ReadTimeout = old;
+        }
+    }
+
+    /// <summary>CRC-32 (IEEE, as the firmware's) of the patch records.</summary>
+    public static uint Crc32(ReadOnlySpan<byte> data)
+    {
+        uint c = 0xFFFFFFFF;
+        foreach (byte d in data)
+        {
+            c ^= d;
+            for (int k = 0; k < 8; k++)
+                c = (c & 1) != 0 ? (c >> 1) ^ 0xEDB88320 : c >> 1;
+        }
+        return ~c;
     }
 
     /// <summary>Words that fit one answer of ReadRanges.</summary>

@@ -31,6 +31,8 @@ module ac_engine (
     output logic [1:0]  mode_o,      // mode of the last frame: 0 IC, 1 OP, 2 HOLD (for lamps)
     output logic        ovl_o,       // an overload since the run started
     output logic [127:0] chan_o,     // the capture's four channels after every frame, A in [31:0] (DAC outputs)
+    output logic        chan_v_o,    // one clock: chan_o has the values after a frame (the stream)
+    output logic        chan_op_o,   // that frame was an OP frame
     output logic        cmp_v_o,     // a comparator decided: its output slot and whether its control was >= 0
     output logic [7:0]  cmp_slot_o,
     output logic        cmp_dec_o
@@ -847,6 +849,8 @@ module ac_engine (
                 cap_act <= 1'b0;
             end
         end
+        chan_v_o  <= cap_act && cap_c == 3'd4 && !rst;
+        chan_op_o <= cap_op;
         // settings and arming, through the host queue (never while the capture decides)
         if (qc[10]) cap_slots <= qd[31:0];
         if (qc[11]) cap_decim <= qd[31:0];

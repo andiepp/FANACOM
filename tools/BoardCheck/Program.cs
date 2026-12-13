@@ -5,6 +5,8 @@
 //   dotnet run --project tools/BoardCheck -- <port> live        every example in real time, captures compared
 //   dotnet run --project tools/BoardCheck -- <port> machine     the IDE's Board machine: REP, manual OP, a turned pot, the 2 µs frame
 //   dotnet run --project tools/BoardCheck -- <port> io          the outside world (4.10) with nothing wired: inputs, DAC codes, a comparator pin
+//   dotnet run --project tools/BoardCheck -- <port> stream      the stream (4.11) at 40 kS/s against the model, sample for sample, nothing lost
+//   dotnet run --project tools/BoardCheck -- <port> patch       the startup patch (4.11): store, read back, run as at power-up, clear
 //
 // "vectors" is the RTL testbench over the serial port: every write, every frame stepped and compared.
 // "live" runs every example as a single run on the engine's own frame clock (1 µs or 2 µs) and compares
@@ -19,17 +21,14 @@ using H = AnalogComputer.Engine.HardwareImage;
 
 if (args.Length < 2)
 {
-    Console.WriteLine("usage: BoardCheck <port> info|vectors|live|machine|io");
+    Console.WriteLine("usage: BoardCheck <port> info|vectors|live|machine|io|stream|patch");
     return 2;
 }
 if (args[1] == "machine")
     return MachineCheck.Run(args[0]);
 
-using var port = new SerialPort(args[0], BoardLink.Baud) { ReadTimeout = 3000, WriteTimeout = 3000, ReadBufferSize = 1 << 17 };
-port.Open();
-port.DiscardInBuffer();
-using var link = new BoardLink(port.BaseStream);
-var info = link.Connect();
+using var link = Board.Connect(args[0], 3000);   // 4 Mbaud, or 921,600 for firmware 1.0
+var info = link.Info!;
 Console.WriteLine($"board: id {info.Id:X8}, wrapper {info.WrapperVersion:X8}, engine clock {info.ClockHz / 1e6:0} MHz, " +
                   $"firmware {info.FirmwareText}, {info.CaptureSamples} capture samples, payload {info.MaxPayload}");
 
@@ -39,6 +38,8 @@ return args[1] switch
     "vectors" => Checks.Vectors(link),
     "live" => Checks.Live(link),
     "io" => IoCheck.Run(link, info),
+    "stream" => StreamCheck.Run(link, info),
+    "patch" => PatchCheck.Run(link, info),
     _ => 2,
 };
 
@@ -415,6 +416,36 @@ static class MachineCheck
         return peak;
     }
 
+    /// <summary>The first sweep of a manual OP from the stream against the model: samples at OP frames 1, 1 + d, ..., 16 bits each.</summary>
+    private static void CompareStreamSweep(Sweep sweep, PanelDocument doc)
+    {
+        var t = PanelCompiler.Build(doc).Table!;
+        long d = Math.Max(1, (long)Math.Round(sweep.Dt * t.Formats.FrameRate));
+        var e = new AnalogComputer.Engine.Engine(t, Integration.SemiImplicit);
+        e.Step(100);
+        e.SetMode(Mode.OP);
+        int bad = 0;
+        for (int i = 0; i < sweep.Count; i++)
+        {
+            e.Step(i == 0 ? 1 : d);
+            for (int c = 0; c < 4; c++)
+                if (doc.Scope.Channels[c] is { } n && t.HasSlot(n)
+                    && sweep.Samples[c][i] != H.StreamCode((int)(uint)e.RawValue(t.SlotOf(n))) / 16384.0)
+                    bad++;
+        }
+        Check(sweep.Count > 100 && bad == 0, $"manual OP, the first sweep from the stream = the model's run: {sweep.Count} samples every {d} frames, {bad} differ");
+    }
+
+    /// <summary>The engine's frames a second: its frame counter read twice, 2 s apart (the display's snapshots come at uneven times).</summary>
+    private static double FrameRate(Board b)
+    {
+        long f0 = b.ReadAsync(H.ReadStatus + 1, 1).Result[0];
+        var w = Stopwatch.StartNew();
+        Thread.Sleep(2000);
+        long f1 = b.ReadAsync(H.ReadStatus + 1, 1).Result[0];
+        return (uint)(f1 - f0) / w.Elapsed.TotalSeconds;
+    }
+
     public static int Run(string port)
     {
         using var b = Board.Open(port);
@@ -452,7 +483,11 @@ static class MachineCheck
         Check(s is not null && s.Finished.Count >= 2, $"{ex.Title}, REP: {s?.Finished.Count ?? 0} sweeps in 5 s, trigger {s?.Trigger}, fault {b.Fault ?? "none"}");
         CompareRun(s?.Finished[0], doc, "REP sweep = the model's run");
         if (s is not null)
-            Check(s.Values.All(v => !double.IsNaN(v)) && s.Speed > 0.98 && s.Speed < 1.02, string.Create(CultureInfo.InvariantCulture, $"values and real time: speed {s.Speed:0.000}"));
+        {
+            double rate = FrameRate(b);
+            Check(s.Values.All(v => !double.IsNaN(v)) && Math.Abs(rate / 1e6 - 1) < 0.02,
+                string.Create(CultureInfo.InvariantCulture, $"values and real time: {rate / 1e6:0.000} M frames a second"));
+        }
 
         // a turned potentiometer in REP (G1 -> P1 -> S1, +1 -> P2 -> S1): the next sweep is the model's run at the new setting
         var knob = new PanelDocument();
@@ -490,6 +525,12 @@ static class MachineCheck
         b.OP();
         s = WaitFor(b, x => x.RunMode == RunMode.Manual && x.Mode == Mode.OP && x.Finished.Count >= 3, 5);
         Check(s is not null && s.Finished.Count >= 3, $"manual OP: {s?.Finished.Count ?? 0} sweeps, trigger now {s?.Trigger}");
+        if (b.Info is { CanStream: true } && s is not null && s.Finished.Count >= 3)
+        {
+            // the sweeps of a manual OP come from the stream (4.11): the first is the model's run from OP
+            Check(b.Streaming && b.StreamLost == 0, $"manual OP from the stream: {b.StreamSamples:N0} samples, {b.StreamLost} lost");
+            CompareStreamSweep(s.Finished[^1], doc);
+        }
 
         // a turned potentiometer: the same table, new coefficients
         var pot = doc.Elements.FirstOrDefault(x => x.Kind == ElementKind.Potentiometer);
@@ -517,15 +558,8 @@ static class MachineCheck
         b.OP();
         Thread.Sleep(1500);
         s = WaitFor(b, x => x.Table.Formats.FrameSeconds == 2e-6 && x.RunTime > 1, 5);
-        double frameRate = 0;
-        if (s is not null)
-        {
-            var s0 = s;
-            Thread.Sleep(1000);
-            var s1 = b.Latest!;
-            frameRate = (s1.Frames - s0.Frames) / 1.0;
-        }
-        Check(s is not null && s.Table.Formats.FrameSeconds == 2e-6 && Math.Abs(frameRate - 5e5) < 3e4,
+        double frameRate = s is not null ? FrameRate(b) : 0;
+        Check(s is not null && s.Table.Formats.FrameSeconds == 2e-6 && Math.Abs(frameRate - 5e5) < 1e4,
             string.Create(CultureInfo.InvariantCulture, $"2 µs frame: about {frameRate / 1e3:0} k frames a second, run time {s?.RunTime:0.00} s"));
         b.IC();
         Thread.Sleep(200);
@@ -635,6 +669,155 @@ static class IoCheck
 
         link.WriteOne(H.Mode, (ulong)Mode.IC);
         Console.WriteLine($"{(errors == 0 ? "ALL PASS" : "FAILED")}: outside world, {errors} failures");
+        return errors == 0 ? 0 : 1;
+    }
+}
+
+/// <summary>The stream (design 4.11): a manual OP at 40 kS/s, every sample against the model, nothing lost.</summary>
+static class StreamCheck
+{
+    public static int Run(BoardLink link, BoardInfo info)
+    {
+        if (!info.CanStream)
+        {
+            Console.WriteLine($"FAIL the board does not stream (wrapper {info.WrapperVersion:X8}, firmware {info.FirmwareText})");
+            return 1;
+        }
+        int errors = 0;
+        foreach (var title in new[] { "Lorenz attractor", "Harmonic oscillator", "Low-pass filter (signal generator)" })
+        {
+            var doc = ExampleLibrary.All.First(x => x.Title == title).Build();
+            var t = PanelCompiler.Build(doc).Table!;
+            long d = Math.Max(1, (long)Math.Ceiling(t.Formats.FrameRate / H.StreamMaxRate));
+            int[] slots = [.. Enumerable.Range(0, 4).Select(c => doc.Scope.Channels[c] is { } n && t.HasSlot(n) ? t.SlotOf(n) : 0)];
+
+            // the board: load in IC, start the stream, OP for 3 s, HOLD, everything read
+            link.ResetEngine();
+            var w = new List<HardwareWrite>();
+            w.AddRange(H.Load(t, 0));
+            w.AddRange(H.InitialValues(t));
+            w.Add(new(H.ClearStates, 0xFFFFF));
+            w.Add(new(H.Bank, 0));
+            w.Add(new(H.CaptureSlots, (ulong)(uint)slots[0] | (ulong)(uint)slots[1] << 8 | (ulong)(uint)slots[2] << 16 | (ulong)(uint)slots[3] << 24));
+            w.Add(new(H.Period, (ulong)H.PeriodClocks(t)));
+            link.WriteAll(w);
+            Thread.Sleep(50);
+            link.StreamStart(d);
+            link.WriteOne(H.Mode, (ulong)Mode.OP);
+            var got = new List<short[]>();
+            int lost = 0;
+            void Take(StreamBatch b)
+            {
+                lost = Math.Max(lost, b.LostInFifo + b.LostInRing);
+                for (int i = 0; i < b.Count; i++)
+                    got.Add([b.A[i], b.B[i], b.C[i], b.D[i]]);
+            }
+            var watch = Stopwatch.StartNew();
+            while (watch.Elapsed.TotalSeconds < 3)
+            {
+                Take(link.StreamRead());
+                Thread.Sleep(20);
+            }
+            link.WriteOne(H.Mode, (ulong)Mode.HOLD);
+            Thread.Sleep(50);
+            StreamBatch last;
+            do Take(last = link.StreamRead()); while (last.Count > 0);
+            long frames = link.ReadRanges([(H.ReadStatus, 3)])[2];
+            link.StreamStart(0);
+
+            // the model: the same frames
+            var e = new AnalogComputer.Engine.Engine(t, Integration.SemiImplicit);
+            e.Step(100);
+            e.SetMode(Mode.OP);
+            long expected = (frames - 1) / d + 1;
+            int bad = 0;
+            for (int i = 0; i < Math.Min(got.Count, expected); i++)
+            {
+                e.Step(i == 0 ? 1 : d);
+                for (int c = 0; c < 4; c++)
+                    if (doc.Scope.Channels[c] is not null && got[i][c] != H.StreamCode((int)(uint)e.RawValue(slots[c])))
+                    {
+                        if (bad++ < 3)
+                            Console.WriteLine($"  {title}: sample {i} channel {c}: {got[i][c]}, model {H.StreamCode((int)(uint)e.RawValue(slots[c]))}");
+                    }
+            }
+            bool ok = got.Count == expected && lost == 0 && bad == 0;
+            errors += ok ? 0 : 1;
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"{(ok ? "PASS" : "FAIL")} {title,-40} {got.Count:N0} samples every {d} frames ({frames:N0} OP frames, model {expected:N0}), " +
+                $"{got.Count * 8 / 3.0 / 1024:0} KB/s, {lost} lost, {bad} differ"));
+        }
+        Console.WriteLine($"{(errors == 0 ? "ALL PASS" : "FAILED")}: stream check, {errors} failures");
+        return errors == 0 ? 0 : 1;
+    }
+}
+
+/// <summary>The startup patch (design 4.11): stored, read back, run as at power-up, then the flash as before.</summary>
+static class PatchCheck
+{
+    public static int Run(BoardLink link, BoardInfo info)
+    {
+        if (!info.CanStorePatch)
+        {
+            Console.WriteLine($"FAIL firmware {info.FirmwareText} keeps no startup patch");
+            return 1;
+        }
+        int errors = 0;
+        void Check(bool ok, string what)
+        {
+            Console.WriteLine($"{(ok ? "PASS" : "FAIL")} {what}");
+            errors += ok ? 0 : 1;
+        }
+        var before = link.ReadStartupPatchInfo();
+        Console.WriteLine($"the flash holds {(before.Stored ? $"a startup patch, {before.Length / 10} writes, CRC-32 {before.Crc:X8}" : "no startup patch")}");
+
+        var doc = ExampleLibrary.All.First(x => x.Title == "Lorenz attractor").Build();
+        var run = new RunSettings { IcSeconds = 0.01, OpSeconds = 0.5, Mode = RunMode.Repetitive };
+        var (writes, error) = StartupPatch.Build(doc, RunMode.Repetitive, run, Mode.IC);
+        Check(writes is not null, $"Lorenz attractor in REP as a startup patch: {writes?.Count ?? 0} writes {error}");
+        if (writes is null)
+            return 1;
+        var records = new byte[10 * writes.Count];
+        for (int i = 0; i < writes.Count; i++)
+        {
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(records.AsSpan(10 * i), (ushort)writes[i].Address);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(records.AsSpan(10 * i + 2), writes[i].Data);
+        }
+        var watch = Stopwatch.StartNew();
+        link.StoreStartupPatch(writes);
+        var stored = link.ReadStartupPatchInfo();
+        Check(stored.Stored && stored.Length == records.Length && stored.Crc == BoardLink.Crc32(records),
+            $"stored and verified in {watch.Elapsed.TotalSeconds:0.0} s: {stored.Length} bytes, CRC-32 {stored.Crc:X8} (sent {BoardLink.Crc32(records):X8})");
+
+        // as at power-up: an engine reset, then the flash's writes; the engine runs REP on its own
+        link.ResetEngine();
+        link.RunStartupPatch();
+        Thread.Sleep(300);
+        var s0 = link.ReadRanges([(H.ReadStatus, 3)]);
+        var codes = new List<uint>();
+        bool sawOp = false, sawIc = false;
+        for (int k = 0; k < 40; k++)
+        {
+            var r = link.ReadRanges([(H.ReadStatus, 3), (H.ReadDac, 1)]);
+            sawOp |= (Mode)(r[0] & 3) == Mode.OP;
+            sawIc |= (Mode)(r[0] & 3) == Mode.IC;
+            codes.Add(r[3] & 0xFFFF);
+            Thread.Sleep(25);
+        }
+        var s1 = link.ReadRanges([(H.ReadStatus, 3)]);
+        double rate = (s1[1] - s0[1]) / 1.0;   // frames over about 1 s
+        Check(sawOp && rate > 5e5, $"the stored patch runs: frames advance ({(s1[1] - s0[1]):N0} in about 1 s), OP {(sawOp ? "seen" : "not seen")}, IC {(sawIc ? "seen" : "not seen")}");
+        Check(codes.Max() - codes.Min() > 5000, $"output A (Lorenz X) moves: codes {codes.Min()}..{codes.Max()} in 40 reads");
+
+        if (!before.Stored)
+        {
+            link.ClearStartupPatch();
+            Check(!link.ReadStartupPatchInfo().Stored, "cleared again: the flash holds no startup patch, as before");
+        }
+        else
+            Console.WriteLine("note: the flash held a startup patch before; it is now this check's Lorenz patch");
+        link.ResetEngine();
+        Console.WriteLine($"{(errors == 0 ? "ALL PASS" : "FAILED")}: startup patch check, {errors} failures");
         return errors == 0 ? 0 : 1;
     }
 }

@@ -80,6 +80,19 @@ public static class HardwareImage
         return q > 32767 ? 65535 : q < -32767 ? 1 : (int)(q + 32768);
     }
 
+    // ---- the stream (design 4.11): wrapper version 3, firmware 1.1 ----
+    public const uint StreamVersion = 0x00030000;
+    public const uint StreamFirmware = 0x00010001;
+    public const int Stream = 0xF030;         // write: decimation (OP frames per sample, 0 off), empties the FIFO; read: [12:0] count, [31:16] lost
+    public const int StreamSample = 0xF031;   // read: the oldest sample, A [15:0], B [31:16], high word C, D
+    public const int StreamFifo = 2048;
+
+    /// <summary>Samples a second the IDE streams at most (four channels of 16 bits: 320 KB/s of the 400 KB/s at 4 Mbaud).</summary>
+    public const int StreamMaxRate = 40_000;
+
+    /// <summary>A stream sample as the wrapper takes it from a Q2.30 value: its top 16 bits (1 MU = 16,384).</summary>
+    public static short StreamCode(int value) => (short)(value >> 16);
+
     public const int MaxPairs = 512;
     public const int MaxSlots = 256;
     public const int Integrators = 16;

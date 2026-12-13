@@ -12,7 +12,7 @@ or a turned potentiometer is a few register writes, with no FPGA compile.
 
 ## Status
 
-Work in progress. Phases 1 to 5 are done:
+Work in progress. Phases 1 to 6 are done:
 
 | Phase | Content | State |
 |---|---|---|
@@ -21,7 +21,8 @@ Work in progress. Phases 1 to 5 are done:
 | 3 | RTL engine with its unit testbench: bit-exact with the model, 200 MHz on the Zynq-7020 | done |
 | 4 | Board: block design, ARM program, protocol; the IDE connects; examples bit-exact live on the board | done |
 | 5 | Outside world: analog inputs A0..A8 (XADC), the scope channels as voltages on IO0..IO3, comparator pins IO4..IO7; Lorenz attractor on an oscilloscope | done |
-| 6–7 | Continuous streaming, startup patch in flash; manual and release | planned |
+| 6 | Continuous streaming to the IDE's scope (4 Mbaud USB serial); FANACOM boots from the board's flash and runs a stored startup patch without a PC | done |
+| 7 | Manual, help, release | planned |
 
 ## Contents
 
@@ -49,7 +50,10 @@ Work in progress. Phases 1 to 5 are done:
   (Vitis 2023.2), and `xsct fpga/board/sw/run.tcl` loads both over JTAG
   (jumper JP4 on JTAG). Then `dotnet run --project tools/BoardCheck -- <port> live`
   runs the examples on the board against the model, and the IDE's Machine menu
-  connects to it.
+  connects to it. To boot from the board's flash: `fpga/board/sw/build_boot.ps1`
+  makes BOOT.bin, `fpga/board/sw/program_flash.ps1` writes it (JP4 on JTAG),
+  then JP4 on QSPI and a power cycle. Machine → Store this patch on the board
+  keeps a patch in the flash that runs at power-up, without a PC.
 
 ## Author
 

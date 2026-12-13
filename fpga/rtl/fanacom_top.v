@@ -18,12 +18,18 @@
 //   0xF010 + k  pin k (IO4..IO7)    write: [7:0] a comparator's output slot, [8] on
 //                                   read:  [8:0] as written, [16] the pin
 //   0xF020 + c  DAC c (IO0..IO3)    read:  [15:0] the output code (0..65535 for -1.25..+1.25 MU)
+//   0xF030      stream              write: decimation (OP frames per sample, 0: off), empties the FIFO
+//                                   read:  [12:0] samples in the FIFO, [31:16] samples lost (FIFO full)
+//   0xF031      stream sample       read:  low word A [15:0], B [31:16] (takes the sample out of the FIFO),
+//                                          then high word C, D
 //
 // An input that is on writes every result into its value slot through the engine's queue, so it lands
 // between two frames: Q2.30 = clamp(result - zero code, +-40960) << 15, that is +-1 MU for the whole
 // range (A0..A5: 0..3.3 V at the pin, 1.65 V = 0). The DAC outputs follow the capture's channels A..D,
 // read after every frame, in any mode: first-order sigma-delta at 25 MHz, for an RC low-pass at the pin.
-// A comparator pin shows whether that comparator's control was >= 0 in its last frame.
+// A comparator pin shows whether that comparator's control was >= 0 in its last frame. The stream takes
+// the same four channels after every decimation-th OP frame, 16 bits each (value >> 16), into a FIFO of
+// 2,048 samples that the ARM empties.
 //
 // LD0..LD3 show the mode of the last frame (IC, OP, HOLD) and an overload, as an analog computer's
 // lamps do. One clock for the AXI side and the engine: the block design puts a clock converter in
@@ -64,7 +70,7 @@ module fanacom_top #(
     output reg  [3:0]  dac = 4'd0,       // sigma-delta outputs A..D (shield IO0..IO3)
     output reg  [3:0]  cmp = 4'd0        // comparator pins (shield IO4..IO7)
 );
-    localparam [31:0] ID = 32'h46414E41, VERSION = 32'h00020000;
+    localparam [31:0] ID = 32'h46414E41, VERSION = 32'h00030000;
 
     wire clk = s_axi_aclk;
     reg  soft_rst = 1'b0;
@@ -98,13 +104,15 @@ module fanacom_top #(
     wire [127:0] chan;
     wire        cmp_v, cmp_dec;
     wire [7:0]  cmp_slot;
+    wire        chan_v, chan_op;
 
     ac_engine engine (
         .clk(clk), .rst(rst),
         .wr_valid(wr_valid), .wr_ready(wr_ready), .wr_addr(wr_addr), .wr_data(wr_data),
         .rd_en(rd_en), .rd_addr(rd_addr), .rd_valid(rd_valid), .rd_data(rd_data),
         .idle(idle), .frame_done(frame_done), .mode_o(mode), .ovl_o(ovl),
-        .chan_o(chan), .cmp_v_o(cmp_v), .cmp_slot_o(cmp_slot), .cmp_dec_o(cmp_dec));
+        .chan_o(chan), .chan_v_o(chan_v), .chan_op_o(chan_op),
+        .cmp_v_o(cmp_v), .cmp_slot_o(cmp_slot), .cmp_dec_o(cmp_dec));
 
     always @(posedge clk)
         led <= {ovl, mode == 2'd2, mode == 2'd1, mode == 2'd0};
@@ -188,8 +196,13 @@ module fanacom_top #(
     // ---- reads ------------------------------------------------------------------------------------
     reg  [31:0] hi = 32'd0;
     reg         r_wait = 1'b0;           // an engine read is under way
+    reg         st_pop = 1'b0;           // the stream's oldest sample was read
+    wire [63:0] st_q;                    // the stream's oldest sample
+    wire [31:0] st_status;
     reg  [31:0] io_r;
-    wire [7:0]  ra = s_axi_araddr[10:3];
+    reg  [19:0] ar_q = 20'd0;            // the read address, registered before it is decoded (200 MHz)
+    reg         ar_pend = 1'b0;
+    wire [7:0]  ra = ar_q[10:3];
     always @(*) begin
         io_r = 32'd0;
         if (ra[7:4] == 4'h0 && ra[3:0] <= 4'd8)
@@ -198,10 +211,13 @@ module fanacom_top #(
             io_r = {15'd0, cmp[ra[1:0]], 7'd0, pin_on[ra[1:0]], pin_slot[ra[1:0]]};
         else if (ra[7:2] == 6'b001000)
             io_r = {16'd0, dac_code[ra[1:0]]};
+        else if (ra == 8'h30)
+            io_r = st_status;
     end
     always @(posedge clk) begin
         s_axi_arready <= 1'b0;
         rd_en <= 1'b0;
+        st_pop <= 1'b0;
         if (s_axi_rvalid && s_axi_rready)
             s_axi_rvalid <= 1'b0;
         if (r_wait && rd_valid) begin
@@ -210,31 +226,42 @@ module fanacom_top #(
             hi           <= rd_data[63:32];
             s_axi_rvalid <= 1'b1;
         end
-        if (s_axi_arvalid && !s_axi_arready && !s_axi_rvalid && !r_wait && !bus_rst && !rst) begin
+        if (s_axi_arvalid && !s_axi_arready && !ar_pend && !s_axi_rvalid && !r_wait && !bus_rst && !rst) begin
             s_axi_arready <= 1'b1;
-            if (s_axi_araddr[19]) begin
-                case (s_axi_araddr[3:2])
+            ar_q    <= s_axi_araddr;
+            ar_pend <= 1'b1;
+        end
+        if (ar_pend) begin
+            ar_pend <= 1'b0;
+            if (ar_q[19]) begin
+                case (ar_q[3:2])
                     2'd0: s_axi_rdata <= ID;
                     2'd1: s_axi_rdata <= VERSION;
                     2'd2: s_axi_rdata <= CLK_HZ;
                     default: s_axi_rdata <= 32'd0;
                 endcase
                 s_axi_rvalid <= 1'b1;
-            end else if (s_axi_araddr[2]) begin
+            end else if (ar_q[2]) begin
                 s_axi_rdata  <= hi;
                 s_axi_rvalid <= 1'b1;
-            end else if (s_axi_araddr[18:11] == 8'hF0) begin
+            end else if (ar_q[18:3] == 16'hF031) begin
+                s_axi_rdata  <= st_q[31:0];  // the stream: A, B now, C, D at +4
+                hi           <= st_q[63:32];
+                st_pop       <= 1'b1;
+                s_axi_rvalid <= 1'b1;
+            end else if (ar_q[18:11] == 8'hF0) begin
                 s_axi_rdata  <= io_r;
                 hi           <= 32'd0;
                 s_axi_rvalid <= 1'b1;
             end else begin
-                rd_addr <= s_axi_araddr[18:3];
+                rd_addr <= ar_q[18:3];
                 rd_en   <= 1'b1;
                 r_wait  <= 1'b1;
             end
         end
         if (bus_rst) begin
             r_wait <= 1'b0;
+            ar_pend <= 1'b0;
             s_axi_rvalid <= 1'b0;
         end
     end
@@ -300,6 +327,62 @@ module fanacom_top #(
         if (rst) begin
             dac <= 4'd0;
             for (c = 0; c < 4; c = c + 1) acc[c] <= 17'd0;
+        end
+    end
+
+    // ---- the stream: the channels after every decimation-th OP frame into a FIFO ------------------
+    // A write of 0xF030 sets the decimation and empties the FIFO; the next OP frame is sampled. The bus
+    // reads take samples out at 0xF031 (several clocks apart, so st_q always has the oldest one).
+    reg  [31:0] st_decim = 32'd0, st_left = 32'd0;
+    reg  [31:0] st_reload = 32'd0;       // decimation - 1, and st_left == 0, worked out a clock ahead
+    reg         st_zero = 1'b1;          // (samples come at least a frame apart)
+    reg  [11:0] st_wp = 12'd0, st_rp = 12'd0;
+    reg  [12:0] st_count = 13'd0;
+    reg  [15:0] st_lost = 16'd0;
+    reg         st_we = 1'b0;
+    reg  [63:0] st_wd = 64'd0;
+    reg  [63:0] st_rd = 64'd0;
+    (* ram_style = "block" *) reg [63:0] st_mem [0:2047];
+    assign st_q = st_rd;
+    assign st_status = {st_lost, 3'd0, st_count};
+    always @(posedge clk) begin
+        if (st_we)
+            st_mem[st_wp[10:0]] <= st_wd;
+        st_rd <= st_mem[st_rp[10:0]];
+    end
+    always @(posedge clk) begin
+        st_we <= 1'b0;
+        st_reload <= st_decim - 32'd1;
+        st_zero   <= st_left == 32'd0;
+        if (chan_v && chan_op && st_decim != 32'd0) begin
+            if (st_zero) begin
+                st_left <= st_reload;
+                if (st_count[11]) begin              // 2,048 in: full
+                    if (st_lost != 16'hFFFF) st_lost <= st_lost + 16'd1;
+                end else begin
+                    st_we <= 1'b1;
+                    st_wd <= {chan[127:112], chan[95:80], chan[63:48], chan[31:16]};
+                end
+            end else
+                st_left <= st_left - 32'd1;
+        end
+        if (st_we)
+            st_wp <= st_wp + 12'd1;
+        if (st_pop && st_wp != st_rp)
+            st_rp <= st_rp + 12'd1;
+        st_count <= {1'b0, st_wp - st_rp};
+        if (io_we && io_a == 8'h30) begin
+            st_decim <= io_d;
+            st_reload <= io_d - 32'd1;
+            st_zero  <= 1'b1;
+            st_left  <= 32'd0;
+            st_wp    <= 12'd0;
+            st_rp    <= 12'd0;
+            st_lost  <= 16'd0;
+            st_we    <= 1'b0;
+        end
+        if (rst) begin
+            st_decim <= 32'd0;  st_left <= 32'd0;  st_wp <= 12'd0;  st_rp <= 12'd0;  st_lost <= 16'd0;  st_we <= 1'b0;
         end
     end
 

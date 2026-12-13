@@ -12,6 +12,12 @@ public class BoardLinkTests
         public readonly Dictionary<int, ulong> Registers = [];
         public readonly List<byte> Commands = [];
         public bool CorruptNextAnswer;
+        public uint Firmware = 0x10000;
+        public readonly Queue<short[]> Stream = new();       // samples A, B, C, D waiting in the ring
+        public uint StreamDecimation;
+        public byte[] Staged = [];
+        public byte[]? Flash;                                  // the stored patch's records
+        public uint FlashCrc;
         private readonly Queue<byte> answer = new();
         private readonly List<byte> request = [];
 
@@ -51,7 +57,7 @@ public class BoardLinkTests
             switch (cmd)
             {
                 case BoardLink.Hello:
-                    Put32(BoardInfo.ExpectedId); Put32(0x10000); Put32(200_000_000); Put32(0x10000);
+                    Put32(BoardInfo.ExpectedId); Put32(Firmware >= 0x10001 ? 0x30000u : 0x10000u); Put32(200_000_000); Put32(Firmware);
                     o.AddRange([0x00, 0x10, 0xE8, 0xFD]);      // 4096 samples, payload 65000
                     break;
                 case BoardLink.Write:
@@ -88,6 +94,51 @@ public class BoardLinkTests
                     }
                     break;
                 case BoardLink.Reset:
+                    break;
+                case BoardLink.StreamStartCmd:
+                    StreamDecimation = BinaryPrimitives.ReadUInt32LittleEndian(p);
+                    Stream.Clear();
+                    break;
+                case BoardLink.StreamCmd:
+                {
+                    int most = BinaryPrimitives.ReadUInt16LittleEndian(p), fit = (65000 - 7) / 8;
+                    if (most == 0 || most > fit)
+                        most = fit;
+                    int k = Math.Min(most, Stream.Count);
+                    o.AddRange([0, 0, 0, 0, (byte)k, (byte)(k >> 8)]);
+                    for (int i = 0; i < k; i++)
+                        foreach (short s in Stream.Dequeue())
+                            o.AddRange([(byte)s, (byte)(s >> 8)]);
+                    break;
+                }
+                case BoardLink.PatchCmd:
+                    switch (p[0])
+                    {
+                        case 1: Staged = new byte[BinaryPrimitives.ReadInt32LittleEndian(p[1..])]; break;
+                        case 2: p[5..].CopyTo(Staged.AsSpan(BinaryPrimitives.ReadInt32LittleEndian(p[1..]))); break;
+                        case 3:
+                            if (BoardLink.Crc32(Staged) != BinaryPrimitives.ReadUInt32LittleEndian(p[1..]))
+                                o[0] = 1;
+                            else
+                            {
+                                Flash = Staged;
+                                FlashCrc = BoardLink.Crc32(Staged);
+                            }
+                            break;
+                        case 4: Flash = null; break;
+                        case 5:
+                            o.Add((byte)(Flash is null ? 0 : 1));
+                            Put32((uint)(Flash?.Length ?? 0));
+                            Put32(Flash is null ? 0 : FlashCrc);
+                            break;
+                        case 6:
+                            if (Flash is null)
+                                o[0] = 5;
+                            else
+                                for (int k = 0; k < Flash.Length; k += 10)
+                                    Registers[BinaryPrimitives.ReadUInt16LittleEndian(Flash.AsSpan(k))] = BinaryPrimitives.ReadUInt64LittleEndian(Flash.AsSpan(k + 2));
+                            break;
+                    }
                     break;
                 default:
                     o[0] = 2;
@@ -164,6 +215,48 @@ public class BoardLinkTests
         Assert.True(fake.Commands.Count(c => c == BoardLink.Write) > 1);
         var back = link.ReadAll([.. writes.Select(w => w.Address)]);
         Assert.Equal(writes.Select(w => w.Data), back);
+    }
+
+    [Fact]
+    public void Crc32IsIeee() => Assert.Equal(0xCBF43926u, BoardLink.Crc32("123456789"u8));
+
+    [Fact]
+    public void TheStreamComesInBatches()
+    {
+        var fake = new FakeBoard { Firmware = 0x10001 };
+        var link = new BoardLink(fake);
+        Assert.True(link.Connect().CanStream);
+        link.StreamStart(25);
+        Assert.Equal(25u, fake.StreamDecimation);
+        for (int i = 0; i < 10_000; i++)
+            fake.Stream.Enqueue([(short)i, (short)-i, short.MaxValue, short.MinValue]);
+        var first = link.StreamRead();
+        Assert.Equal((65000 - 7) / 8, first.Count);
+        var rest = link.StreamRead();
+        Assert.Equal(10_000 - first.Count, rest.Count);
+        Assert.Equal((short)9999, rest.A[^1]);
+        Assert.Equal((short)-9999, rest.B[^1]);
+        Assert.Equal(short.MinValue, rest.D[0]);
+        Assert.Equal(0, link.StreamRead(5).Count);
+        Assert.False(new BoardLink(new FakeBoard()).Connect().CanStream);
+    }
+
+    [Fact]
+    public void AStartupPatchIsStoredReadAndRun()
+    {
+        var fake = new FakeBoard { Firmware = 0x10001 };
+        var link = new BoardLink(fake);
+        link.Connect();
+        Assert.False(link.ReadStartupPatchInfo().Stored);
+        var writes = Enumerable.Range(0, 9000).Select(k => new HardwareWrite(k, (ulong)k << 33 | 7)).ToList();   // 90 KB: several chunks
+        link.StoreStartupPatch(writes);
+        var info = link.ReadStartupPatchInfo();
+        Assert.True(info.Stored);
+        Assert.Equal(90_000, info.Length);
+        link.RunStartupPatch();
+        Assert.Equal((8999UL << 33) | 7, fake.Registers[8999]);
+        link.ClearStartupPatch();
+        Assert.False(link.ReadStartupPatchInfo().Stored);
     }
 
     [Fact]

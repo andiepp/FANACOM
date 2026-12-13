@@ -12,6 +12,7 @@ Phase 3 (RTL engine) built 2026-12-13: bit-exact with the model, 200 MHz met
 (section 4.8); confirmed by the user 2026-12-13, with D8 = per-patch frame.
 Phase 4 (board) built 2026-12-13: all examples bit-exact live on the board (section 4.9); confirmed by the user 2026-12-13.
 Phase 5 (outside world) built 2026-12-13: XADC inputs, sigma-delta outputs, comparator pins (section 4.10); confirmed by the user 2026-12-13.
+Phase 6 (streaming, startup patch) built 2026-12-13: 4 Mbaud, the stream, FANACOM and a startup patch in the QSPI flash (section 4.11); confirmed by the user 2026-12-13.
 Open decisions are listed in section 10. The classic analog-computer symbols
 were chosen by the user on 2026-12-12 (section 3).
 
@@ -509,6 +510,70 @@ bit-exact) and `machine` pass as in phase 4.
 outputs A and B through the RC filters, and a generator's sine at A0 through a
 patched low-pass filter: the output on IO1 smaller than the input on IO0 and
 lagging behind it. Phase 5 done.
+
+### 4.11 Streaming and the startup patch (phase 6, 2026-12-13)
+
+Decisions (the user, 2026-12-13): **the stream goes over the USB serial port**,
+made faster (D4: no Ethernet); **FANACOM boots from the QSPI flash** in place
+of what the flash held before, with a startup patch beside it.
+
+**Faster serial.** 4,000,000 baud: exact on both sides (the PS UART's 100 MHz
+/ 25, the FTDI's 12 MHz / 3), 400 KB/s. Firmware 1.1 sets it; the IDE tries
+4 Mbaud first and 921,600 for firmware 1.0.
+
+**The stream.** The capture unit takes up to 4,096 samples per sweep and the
+PC arms it again for the next one, so in manual OP there is a gap between two
+sweeps. The stream has none: the wrapper takes the four channels after every
+*decimation*-th OP frame (the same values the DAC outputs get), 16 bits each
+(the value >> 16: 1 MU = 16,384, ±2 MU), into a FIFO of 2,048 samples; the ARM
+moves them into a ring of 1 M samples in DDR whenever it waits (also while it
+sends an answer), and the IDE fetches them with its display poll. At 40 kS/s
+(320 KB/s) the four channels fill most of the link. The IDE streams in manual
+OP whenever the sweep needs no more than that (2,000 points a sweep: sweeps of
+50 ms or longer on the 1 µs frame) and builds the sweeps on the PC as SIM
+does: the first from the run's start, then channel A rising through zero, or
+free running; shorter sweeps and REP stay with the capture unit.
+
+| Address | Write | Read |
+|---|---|---|
+| 0xF030 | decimation (OP frames per sample, 0: off); empties the FIFO, the next OP frame is sampled | [12:0] samples in the FIFO, [31:16] samples lost (FIFO full) |
+| 0xF031 | | the oldest sample: low word A [15:0], B [31:16]; high word C, D (reading the low word takes it out) |
+
+Protocol (firmware 1.1): 0x08 stream (up to *n* samples from the ring → lost
+in the FIFO, lost in the ring, count, samples of 8 bytes), 0x09 stream start
+(decimation; empties the FIFO and the ring).
+
+**The startup patch.** The flash holds the boot image (FSBL, bitstream, ARM
+program) from offset 0 and, at 0xF00000, a startup patch: a header ("FPAT",
+version, length, CRC-32) and the engine writes the IDE would send for the
+patch and its run mode (table, initial values, inputs and pins, the outputs'
+channels, REP times and the start). At power-up the ARM program runs them, so
+the board computes the patch without a PC; the IDE can connect at any time
+(it resets the engine and takes over) and can store a new patch or clear it
+(Machine menu). Protocol: 0x0A startup patch (begin, data, commit: erase,
+program and verify; clear; info; run it now).
+
+**Build and boot.** `fpga/board/sw/build_boot.ps1` puts the FSBL, the
+bitstream and the ARM program into BOOT.bin (4.2 MB); `program_flash.ps1`
+writes and verifies it over JTAG (JP4 on JTAG, about 2.5 minutes); then JP4 on
+QSPI and the board boots FANACOM by itself. A JTAG load (`run.tcl`) still
+works with JP4 on JTAG.
+
+**Results** (2026-12-13). The first build missed 200 MHz by 0.38 ns: the
+bus read decode (now one clock later, from a registered address) and the
+stream's 32-bit decimation counter (its zero test and reload worked out a
+clock ahead). Then: setup slack +0.064 ns, hold +0.014 ns; 7,910 LUTs, 11,005
+flip-flops. Both testbenches pass (the AXI one with a stream check: frames 1,
+4, 7, 10 at decimation 3, nothing when off). On the board (JTAG load):
+`BoardCheck stream` runs the Lorenz attractor, the harmonic oscillator and
+the low-pass filter for 3 s each at 40 kS/s: about 127,000 samples each,
+330 KB/s, **none lost, every sample equal to the model**; `BoardCheck patch`
+stores a startup patch (0.3 s, read back), runs it after an engine reset as
+at power-up (REP, output A moving) and clears it; `machine` (now with the first
+stream sweep of a manual OP against the model: 2,000 samples, 0 differ, and
+real time from the frame counter: 1.00 M and 0.50 M frames a second), `io` and
+`live` (11 examples bit-exact) pass. IDE 0.8.0. BOOT.bin written into the
+flash and verified (SHA-256 0D228B87...). The user (2026-12-13): the board boots FANACOM from the flash, and continuous OP works on the IDE scope; a stored startup patch runs on the oscilloscope after a power cycle with no IDE running. Phase 6 done.
 ## 5. ARM program and protocol
 
 Bare metal on Cortex-A9 core 0:
@@ -524,8 +589,8 @@ Bare metal on Cortex-A9 core 0:
   0x05 reset the engine, 0x06 write block (consecutive addresses, 32-bit data),
   0x07 read ranges (several blocks in one answer: the IDE's display poll);
   BoardLink in the engine library is the PC side;
-- later (phase 6): a startup patch stored in the QSPI flash, so the board runs
-  a problem without a PC, and Ethernet for continuous streaming.
+- since phase 6 (4.11): firmware 1.1 at 4,000,000 baud, the stream (0x08, 0x09)
+  and the startup patch in the QSPI flash (0x0A), run at power-up.
 
 **Bandwidth.** Patch and potentiometer commands are small (a turned knob is
 one word). The scope needs more: in REP, one capture per run (16 KB) fits the
@@ -703,6 +768,9 @@ Each phase is confirmed by the user before the next starts.
 | D6 | Integration method, frame rate | Euler, semi-implicit, Heun; 1 MHz or 500 kHz | **decided 2026-12-12:** semi-implicit, 1 µs frame; fallback 2 µs with the same method |
 | D7 | Sign convention | classic inverting summers and integrators; non-inverting option | classic only, as on the real machines |
 | D8 | Frame for patches that do not fit 1 µs (4.8) | refuse them; 2 µs for all patches; per patch: 1 µs when the clock estimate fits, else 2 µs | **decided 2026-12-13:** per patch, chosen by the IDE from the clock estimate and shown in the status bar |
+| D9 | A second, low-cost board | none; the MAX1000 (Intel MAX 10 10M08) | **decided by the user 2026-12-13: the MAX1000 as a low-cost entry board**: a smaller machine (about 8 integrators, 16 summers, 2 generators, 2 function tables, one MAC lane, 2 or 5 µs frame), the same number formats (SIM stays bit-exact for it), the same serial protocol done in logic, the IDE following the board's profile; a fit study in Quartus first, its place in the phases still open |
+| D10 | Configurable rack and board support | the rack as now (every module of the machine in a fixed place); an empty 19-inch-style rack filled from a module library | **decided by the user 2026-12-13:** an empty rack filled from a library of modules (single elements and blocks such as 4 potentiometers), a fixed section for the scope's channels and the board's own periphery; **the rack's arrangement is saved with each patch** (a new patch starts from the last rack); a board support package per board (identified by its hello) brings its periphery as rack modules and palette elements (Arty Z7: SW0/SW1, BTN0..3, LD4/LD5, the analog inputs, outputs and comparator pins); placing a symbol the rack has no module for adds one; after phase 6, together with D9's board profile |
+| D11 | Named potentiometer parameters | a potentiometer is a coefficient 0..1 | **asked by the user 2026-12-13:** a potentiometer may carry a parameter name and optionally a range in the parameter's own units (and a unit); the dial, the editor and the voltmeter show the parameter's value. **Mapping decided 2026-12-13: full scale**: coefficient = value / maximum, the dial's travel 0..1 covers 0..maximum, the minimum only limits the dial and typed values; nothing changes in the engine (SIM stays bit-exact) |
 
 ## 11. References
 

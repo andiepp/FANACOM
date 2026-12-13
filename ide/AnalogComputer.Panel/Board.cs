@@ -9,7 +9,9 @@ namespace AnalogComputer.Panel;
 /// The board as the IDE's machine (design 5, phase 4): the FPGA engine on the Arty Z7-20, reached over
 /// the ARM program's serial protocol. The engine runs in real time from its own clock (1 µs or 2 µs
 /// frames); the PC only sends changes and reads the display about 20 times a second, in one command.
-/// The scope's sweeps come from the engine's capture unit, sample for sample what the engine computed.
+/// The scope's sweeps come from the engine's capture unit, sample for sample what the engine computed;
+/// in manual OP with sweeps of 50 ms or more from the stream (design 4.11), without gaps, built on the
+/// PC as SIM builds them.
 /// </summary>
 public sealed class Board : IMachine
 {
@@ -47,6 +49,13 @@ public sealed class Board : IMachine
     private int capHave;
     private TriggerSource trigger = TriggerSource.RunStart;
 
+    // the stream (manual OP): the sweep being built is in capture as well
+    private bool streaming;
+    private int streamPerSweep;
+    private bool streamRunStart, streamArmed;
+    private long streamIndex, streamArmedAt;
+    private double streamLastA = double.NaN;
+
     public Board(BoardLink link, string port)
     {
         this.link = link;
@@ -59,13 +68,9 @@ public sealed class Board : IMachine
     /// <summary>Opens the serial port, checks the board and resets its engine.</summary>
     public static Board Open(string port)
     {
-        var sp = new System.IO.Ports.SerialPort(port, BoardLink.Baud) { ReadTimeout = 2000, WriteTimeout = 2000, ReadBufferSize = 1 << 17 };
-        sp.Open();
-        sp.DiscardInBuffer();
-        var link = new BoardLink(sp.BaseStream);
+        var link = Connect(port);
         try
         {
-            link.Connect();
             link.ResetEngine();
         }
         catch
@@ -74,6 +79,35 @@ public sealed class Board : IMachine
             throw;
         }
         return new Board(link, port);
+    }
+
+    /// <summary>
+    /// Opens the serial port at the firmware's speed and says hello: 4 Mbaud (firmware 1.1), else
+    /// 921,600 baud (firmware 1.0).
+    /// </summary>
+    public static BoardLink Connect(string port, int timeout = 2000)
+    {
+        Exception? last = null;
+        foreach (int baud in new[] { BoardLink.Baud, BoardLink.LegacyBaud })
+        {
+            var sp = new System.IO.Ports.SerialPort(port, baud) { ReadTimeout = 600, WriteTimeout = timeout, ReadBufferSize = 1 << 20 };
+            sp.Open();
+            Thread.Sleep(60);              // the board drops a message it got half of after 50 ms
+            sp.DiscardInBuffer();
+            var link = new BoardLink(sp.BaseStream);
+            try
+            {
+                link.Connect();
+                sp.ReadTimeout = timeout;
+                return link;
+            }
+            catch (Exception ex) when (ex is TimeoutException or BoardException or IOException)
+            {
+                last = ex;
+                link.Dispose();
+            }
+        }
+        throw last ?? new BoardException("no answer");
     }
 
     public string Name { get; }
@@ -93,6 +127,48 @@ public sealed class Board : IMachine
         });
         return done.Task;
     }
+
+    /// <summary>Runs a board command on the board's thread, between polls; a failure goes to the task, not the connection.</summary>
+    private Task<T> OnBoard<T>(Func<T> f)
+    {
+        var done = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        commands.Enqueue(() =>
+        {
+            try { done.SetResult(f()); }
+            catch (Exception ex) { done.SetException(ex); }
+        });
+        return done.Task;
+    }
+
+    /// <summary>
+    /// Stores the patch as the board's startup patch (design 4.11), running as the board runs it now: REP or
+    /// a single run with their times, or the mode set by hand. Returns what it will do at power-up.
+    /// </summary>
+    public Task<string> StoreStartupPatchAsync(PanelDocument doc) => OnBoard(() =>
+    {
+        if (link.Info is not { CanStorePatch: true })
+            throw new BoardException("the board's firmware keeps no startup patch (firmware 1.1 does)");
+        var (writes, error) = StartupPatch.Build(doc, runMode, run, requested);
+        if (writes is null)
+            throw new BoardException(error ?? "the patch does not build");
+        link.StoreStartupPatch(writes);
+        return StartupPatch.Describe(runMode, run, requested);
+    });
+
+    public Task<bool> ClearStartupPatchAsync() => OnBoard(() =>
+    {
+        link.ClearStartupPatch();
+        return true;
+    });
+
+    public Task<StartupPatchInfo> ReadStartupPatchInfoAsync() => OnBoard(link.ReadStartupPatchInfo);
+
+    /// <summary>The scope's sweeps come from the stream now (manual OP, design 4.11).</summary>
+    public bool Streaming => streaming;
+
+    /// <summary>Stream samples received and lost (FIFO or ring full) since the stream last started.</summary>
+    public long StreamSamples { get; private set; }
+    public long StreamLost { get; private set; }
 
     /// <summary>The board has the outside world (design 4.10): XADC inputs, DAC outputs, comparator pins.</summary>
     public bool OutsideWorld => link.Info is { } i && i.WrapperVersion >= H.OutsideWorldVersion;
@@ -188,7 +264,7 @@ public sealed class Board : IMachine
             channels = channelNames;
             window = newWindow;
             opSeconds = newOp;
-            if (scope || newFrame || capture is null)
+            if (scope || newFrame || (capture is null && !streaming))
             {
                 finished.Clear();
                 Arm(runMode != RunMode.Manual || requested != Mode.OP ? CaptureModel.AtRunStart : ChannelATrigger);
@@ -254,10 +330,31 @@ public sealed class Board : IMachine
         capTimeout = mode == CaptureModel.OnRisingA ? sweepFrames : 0;     // as the scope's AUTO trigger
         capMode = mode;
         capHave = 0;
-        capture = new Sweep((string?[])channels.Clone(), capLength, capDecimation / Rate, SweepLength);
         long slots = 0;
         for (int ch = 0; ch < 4; ch++)
             slots |= (long)(channelSlot[ch] >= 0 ? channelSlot[ch] : zeroSlot) << (8 * ch);   // off: an output at 0
+        if (link.Info is { CanStream: true } && runMode == RunMode.Manual && requested == Mode.OP && Rate / capDecimation <= H.StreamMaxRate)
+        {
+            // manual OP: the stream, sweep after sweep without a gap; the capture unit stays off (its
+            // channel slots still drive the outputs)
+            capture = null;
+            link.WriteAll([new(H.CaptureSlots, (ulong)slots), new(H.CaptureArm, (ulong)CaptureModel.Off)]);
+            link.StreamStart(capDecimation);
+            streaming = true;
+            streamPerSweep = (int)((sweepFrames - 1) / capDecimation + 1);
+            streamRunStart = mode == CaptureModel.AtRunStart;     // the first sample is the run's first frame
+            streamArmed = !streamRunStart;
+            streamIndex = streamArmedAt = 0;
+            streamLastA = double.NaN;
+            StreamSamples = StreamLost = 0;
+            return;
+        }
+        if (streaming)
+        {
+            link.StreamStart(0);
+            streaming = false;
+        }
+        capture = new Sweep((string?[])channels.Clone(), capLength, capDecimation / Rate, SweepLength);
         link.WriteAll([
             new(H.CaptureSlots, (ulong)slots),
             new(H.CaptureDecimation, (ulong)capDecimation),
@@ -335,7 +432,9 @@ public sealed class Board : IMachine
         uint capStatus = w[3];
         int count = (int)(capStatus & 0x1FFF);
         int state = (int)((capStatus >> 16) & 3);
-        if (capture is not null && count > capHave)
+        if (streaming)
+            ReadStream();
+        else if (capture is not null && count > capHave)
         {
             // the new samples, as many as one answer takes
             int take = Math.Min(count - capHave, (link.MaxWords - 4) / 4);
@@ -357,10 +456,10 @@ public sealed class Board : IMachine
                 };
         }
         // a run start that already went by (manual OP): channel A from now on
-        if (state == CaptureModel.Armed && capMode == CaptureModel.AtRunStart && runMode == RunMode.Manual
+        if (!streaming && state == CaptureModel.Armed && capMode == CaptureModel.AtRunStart && runMode == RunMode.Manual
             && requested == Mode.OP && (Mode)(w[0] & 3) == Mode.OP && w[2] > 1)
             Arm(ChannelATrigger);
-        if (state == CaptureModel.Done && capture is not null && capHave >= count)
+        if (!streaming && state == CaptureModel.Done && capture is not null && capHave >= count)
         {
             Finish();
             // the next sweep: in REP and Single the next run, in manual OP channel A (or free running)
@@ -379,6 +478,64 @@ public sealed class Board : IMachine
         }
         uint status = w[0];
         return new PollResult((Mode)(status & 3), (status & 4) != 0, w[1], w[2], values, peak, overload);
+    }
+
+    /// <summary>
+    /// The stream's new samples into sweeps, as SIM makes them: the first from the run's start, then
+    /// channel A rising through zero, or free running when A is off or crosses no zero for a sweep.
+    /// </summary>
+    private void ReadStream()
+    {
+        for (int round = 0; round < 4; round++)
+        {
+            var b = link.StreamRead();
+            StreamLost = Math.Max(StreamLost, b.LostInFifo + b.LostInRing);
+            StreamSamples += b.Count;
+            for (int i = 0; i < b.Count; i++)
+            {
+                double a = Value(0, b.A[i]);
+                streamIndex++;
+                if (capture is null)
+                {
+                    bool go = false;
+                    if (streamRunStart)
+                    {
+                        go = true;
+                        streamRunStart = false;
+                        trigger = TriggerSource.RunStart;
+                    }
+                    else if (streamArmed)
+                    {
+                        if (channelSlot[0] < 0 || streamIndex - streamArmedAt >= streamPerSweep)
+                        {
+                            go = true;
+                            trigger = TriggerSource.Free;
+                        }
+                        else if (streamLastA < 0 && a >= 0)
+                        {
+                            go = true;
+                            trigger = TriggerSource.ChannelA;
+                        }
+                    }
+                    if (go)
+                        capture = new Sweep((string?[])channels.Clone(), streamPerSweep, capDecimation / Rate, SweepLength);
+                }
+                if (capture is not null)
+                {
+                    capture.Add(a, Value(1, b.B[i]), Value(2, b.C[i]), Value(3, b.D[i]));
+                    if (capture.Full)
+                    {
+                        Finish();
+                        streamArmed = true;
+                        streamArmedAt = streamIndex;
+                    }
+                }
+                streamLastA = a;
+            }
+            if (b.Count < link.MaxWords / 4)
+                break;
+        }
+        double Value(int ch, short s) => channelSlot[ch] >= 0 ? s / 16384.0 : double.NaN;
     }
 
     /// <summary>Manual OP after the first sweep: channel A rising through zero, free running when A is off.</summary>

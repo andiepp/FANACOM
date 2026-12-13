@@ -95,6 +95,7 @@ module tb_engine;
     endtask
 `else
     logic [127:0] chan_o;
+    logic        chan_v_o, chan_op_o;
     logic        cmp_v_o, cmp_dec_o;
     logic [7:0]  cmp_slot_o;
     ac_engine dut (.*);
@@ -351,6 +352,50 @@ module tb_engine;
             push(16'hF000, 64'd0);  push(16'hF002, 64'd0);  push(16'hF011, 64'd0);
             $display("%s %-45s mismatches %0d%s", errors == 0 ? "PASS" : "FAIL", "Outside world (inputs, DAC, comparator pin)", errors,
                      seen ? "" : " (no comparator in the last patch)");
+            total_errors += errors;
+        end
+
+        // the stream (4.11): channels on slots 0..3, OP, decimation 3, ten frames one by one; then the
+        // FIFO holds the frames 1, 4, 7, 10, 16 bits of each channel (value >> 16)
+        begin
+            logic [63:0] v, r;
+            logic [15:0] expect_s [0:3][0:3];
+            int n;
+            errors = 0;
+            push(16'h010A, 64'h03020100);
+            push(16'h0100, 64'd1);                                  // OP
+            push(16'hF030, 64'd3);
+            n = 0;
+            for (int f = 0; f < 10; f++) begin
+                push(16'h0105, 64'd1);
+                wait_idle();
+                repeat (10) @(posedge clk);
+                #1;
+                if (f % 3 == 0) begin
+                    for (int c = 0; c < 4; c++) begin
+                        read_one(16'(c), v);
+                        expect_s[n][c] = v[31:16];
+                    end
+                    n++;
+                end
+            end
+            read_one(16'hF030, r);
+            if (r[12:0] != 13'(n) || r[31:16] != 0) fail($sformatf("stream status %h, expected %0d samples, none lost", r[31:0], n));
+            for (int k = 0; k < n; k++) begin
+                read_one(16'hF031, r);
+                if (r != {expect_s[k][3], expect_s[k][2], expect_s[k][1], expect_s[k][0]})
+                    fail($sformatf("stream sample %0d: %h, expected %h %h %h %h", k, r, expect_s[k][3], expect_s[k][2], expect_s[k][1], expect_s[k][0]));
+            end
+            read_one(16'hF030, r);
+            if (r[12:0] != 0) fail($sformatf("stream not empty after %0d reads: %h", n, r[31:0]));
+            push(16'hF030, 64'd0);                                  // off: no samples
+            push(16'h0105, 64'd2);
+            wait_idle();
+            repeat (10) @(posedge clk);
+            #1 read_one(16'hF030, r);
+            if (r[31:0] != 0) fail($sformatf("stream off still takes samples: %h", r[31:0]));
+            push(16'h0100, 64'd0);                                  // IC
+            $display("%s %-45s mismatches %0d", errors == 0 ? "PASS" : "FAIL", "Stream (FIFO of OP frames, decimation)", errors);
             total_errors += errors;
         end
 `endif

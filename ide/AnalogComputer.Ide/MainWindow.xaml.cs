@@ -355,6 +355,9 @@ public partial class MainWindow : Window
     private void UpdateTitle() =>
         Title = $"{(path is null ? doc.Title : Path.GetFileNameWithoutExtension(path))}{(dirty ? " *" : "")} – FANACOM";
 
+    /// <summary>Forgets that the patch changed (the self-test closes without asking).</summary>
+    public void DiscardChanges() => dirty = false;
+
     private bool ConfirmDiscard()
     {
         if (!dirty)
@@ -539,7 +542,8 @@ public partial class MainWindow : Window
               (board.OutsideWorld
                   ? "\nAnalog inputs A0..A8 from the board's analog pins (A0..A5: 1.65 V = 0, 0..3.3 V = -1..+1)," +
                     "\nscope channels A..D as voltages on IO0..IO3 (1.65 V = 0, 1.32 V per unit), comparators C1..C4 on IO4..IO7"
-                  : "")
+                  : "") +
+              (board.Streaming ? $"\nscope: the stream, {board.StreamSamples:N0} samples, {board.StreamLost:N0} lost" : "")
             : s.Speed >= 0.98 ? null : "the PC is too slow for real time";
         TimeText.Text = string.Create(CultureInfo.InvariantCulture, $"t = {s.RunTime:0.000} s");
         IcButton.IsChecked = s.RunMode == RunMode.Manual && s.Mode == Mode.IC;
@@ -580,6 +584,54 @@ public partial class MainWindow : Window
             item.Click += (_, _) => Connect(port);
             MachineMenu.Items.Add(item);
         }
+        // the startup patch (design 4.11): what the board computes at power-up, without a PC
+        MachineMenu.Items.Add(new Separator());
+        bool canStore = board?.Info is { CanStorePatch: true };
+        var store = new MenuItem { Header = "S_tore this patch on the board (runs at power-up)", IsEnabled = canStore };
+        store.Click += (_, _) => StoreStartupPatch();
+        MachineMenu.Items.Add(store);
+        var clear = new MenuItem { Header = "C_lear the board's startup patch", IsEnabled = canStore };
+        clear.Click += (_, _) => ClearStartupPatch();
+        MachineMenu.Items.Add(clear);
+    }
+
+    private async void StoreStartupPatch()
+    {
+        if (board is not { } b)
+            return;
+        boardFault = "storing the patch in the board's flash …";
+        try
+        {
+            string what = await b.StoreStartupPatchAsync(doc);
+            var info = await b.ReadStartupPatchInfoAsync();
+            boardFault = null;
+            MessageBox.Show(this,
+                $"Stored in the board's flash: at power-up the board loads \"{doc.Title}\" and runs it ({what}), " +
+                $"with or without a PC.\n\n{info.Length / 10:N0} engine writes, CRC-32 {info.Crc:X8}. Potentiometers and scope " +
+                "channels (the outputs IO0..IO3) as they are now; a change later needs storing again.",
+                "FANACOM", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            boardFault = null;
+            MessageBox.Show(this, $"The patch was not stored: {ex.Message}", "FANACOM", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private async void ClearStartupPatch()
+    {
+        if (board is not { } b)
+            return;
+        try
+        {
+            await b.ClearStartupPatchAsync();
+            MessageBox.Show(this, "The board's startup patch is cleared: at power-up the engine waits in IC with nothing loaded.",
+                "FANACOM", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"The startup patch was not cleared: {ex.Message}", "FANACOM", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private async void Connect(string port)
@@ -617,7 +669,8 @@ public partial class MainWindow : Window
             boardFault = null;
             MessageBox.Show(this,
                 $"The board on {port} does not answer: {ex.Message}\n\nIs the FANACOM program running on it? " +
-                "Load it over JTAG (fpga/board/sw/run.tcl in the repository) and try again.",
+                "It starts from the board's flash at power-up (jumper JP4 on QSPI), or load it over JTAG " +
+                "(fpga/board/sw/run.tcl in the repository), and try again.",
                 "FANACOM", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally
@@ -911,6 +964,9 @@ public partial class MainWindow : Window
             "the switch of a reference for ±1, a module's name to put it on the voltmeter; the mouse wheel turns a dial. A dimmed module is not " +
             "in use: plugging a cable into it puts it on the patch (and its symbol on the editor).\n\n" +
             "Voltmeter (nixie tubes): the value of whatever the mouse points at, else of the selected or addressed element.\n\n" +
+            "Board (Machine menu): the FPGA engine on the Arty Z7 over its USB serial port. In manual OP the scope streams sweeps of 50 ms or more " +
+            "without a gap; REP and short sweeps come from the capture. Machine → Store this patch on the board: at power-up the board loads it " +
+            "and runs it as it runs now (REP, a single run or OP), without a PC.\n\n" +
             "F2: help on the selected element.",
             "How to patch", MessageBoxButton.OK, MessageBoxImage.Information);
 

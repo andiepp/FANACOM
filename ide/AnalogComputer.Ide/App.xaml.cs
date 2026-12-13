@@ -46,6 +46,7 @@ public partial class App : Application
             {
                 var fails = w.SelfTest();
                 System.IO.File.WriteAllText(e.Args[1], fails.Count == 0 ? "PASS\n" : "FAIL\n" + string.Join("\n", fails) + "\n");
+                w.DiscardChanges();     // the test's patch: no question on closing
                 w.Close();
                 Shutdown(fails.Count == 0 ? 0 : 1);
             }, System.Windows.Threading.DispatcherPriority.Loaded);
