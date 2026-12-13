@@ -1,0 +1,15 @@
+<Solution>
+  <Folder Name="/engine/">
+    <Project Path="engine/AnalogComputer.Engine.Tests/AnalogComputer.Engine.Tests.csproj" />
+    <Project Path="engine/AnalogComputer.Engine/AnalogComputer.Engine.csproj" />
+  </Folder>
+  <Folder Name="/ide/">
+    <Project Path="ide/AnalogComputer.Ide/AnalogComputer.Ide.csproj" />
+    <Project Path="ide/AnalogComputer.Panel.Tests/AnalogComputer.Panel.Tests.csproj" />
+    <Project Path="ide/AnalogComputer.Panel/AnalogComputer.Panel.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/Measure/Measure.csproj" />
+    <Project Path="tools/RtlVectors/RtlVectors.csproj" />
+  </Folder>
+</Solution>

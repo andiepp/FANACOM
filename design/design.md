@@ -1,0 +1,555 @@
+# FANACOM - design draft
+
+Status: DRAFT 2026-12-12, not approved. Name FANACOM (FPGA analog computer), decision D0 of 2026-12-13.
+Phase 1 done 2026-12-12; D2 and D6 decided by the user from the measurements
+([phase1-report.md](phase1-report.md)).
+Phase 2 (offline IDE) built 2026-12-12, approved by the user 2026-12-13; the
+remaining items of section 6 (global time scale, scaling help, equations view)
+and two editing functions (rotating symbols, moving cord segments) added the
+same day (IDE 0.3.0). The retro look and the rack view (section 6.8) followed
+on 2026-12-13 after the user approved the mockup (IDE 0.4.0).
+Phase 3 (RTL engine) built 2026-12-13: bit-exact with the model, 200 MHz met
+(section 4.8); confirmed by the user 2026-12-13, with D8 = per-patch frame.
+Open decisions are listed in section 10. The classic analog-computer symbols
+were chosen by the user on 2026-12-12 (section 3).
+
+## 1. Goal
+
+An analog computer in the programmable logic of the Zynq-7020 on the Digilent
+Arty Z7-20, programmed the way the classic machines were: by patching
+integrators, summers, coefficient potentiometers, multipliers and function
+generators together on a patch panel, and turning the potentiometers while the
+problem runs.
+
+The patch panel is a Windows IDE. Three properties make it different from a
+simulation program:
+
+- **Live.** There is no compile step. A new wire, a new element or a turned
+  potentiometer takes effect within one sample period (1 µs) while the problem
+  runs, as on the real machines.
+- **Real time.** The FPGA recomputes the whole circuit at a fixed rate of
+  1 MHz. An integrator with time scale 1 integrates in real seconds; a curve on
+  the oscilloscope is the computation itself, not a replay.
+- **Classic.** Machine units (±1), inverting summers and integrators, input
+  weights 1 and 10, potentiometers between 0 and 1, IC / OP / HOLD and
+  repetitive operation, overload lamps. Scaling a problem into the machine is
+  part of the work, as it was.
+
+Inside, it is digital: fixed-point arithmetic, deterministic and repeatable to
+the last bit. The same patch gives the same curve in the IDE's simulator and on
+the board.
+
+## 2. Principle: the patch is a table
+
+The FPGA design never changes. It contains one pipelined arithmetic engine
+that works through an **element table** once per sample period (a *frame*):
+
+```
+IDE  --patch, potentiometers, modes-->  ARM  --AXI-Lite-->  element table (BRAM, double-buffered)
+                                                                   |
+                       values (BRAM)  <-->  MAC lanes (DSP48, 200 MHz)  <-->  integrator states
+                                                                   |
+                                   capture -> IDE scope,  DAC -> oscilloscope,  XADC -> inputs
+```
+
+- Every element output is a **value slot** in block RAM.
+- A table entry names the element's type, its output slot and its input
+  terms. Each input term is a value slot and a coefficient (the potentiometer
+  setting times the input weight 1 or 10).
+- **Patching** writes table entries. The table is double-buffered: the IDE
+  writes the shadow table, and the engine switches tables at a frame
+  boundary, so a running problem never sees half a patch.
+- **Turning a potentiometer** writes one coefficient word. It takes effect in
+  the next frame.
+
+The IDE translates the drawing into the table in microseconds. That
+translation is the only processing between the panel and the machine.
+
+The alternative, one hardware block per element wired through a crossbar, is
+closer to a real machine but does not fit: a crossbar from 64 outputs to 128
+inputs at 32 bits needs about 70,000 LUTs, more than the whole Zynq-7020 has.
+
+## 3. Elements and symbols
+
+![Classic analog-computer symbols](symbols.svg)
+
+### 3.1 Conventions (as on the classic machines)
+
+- **Machine unit:** every value lies between −1 and +1 machine unit (MU), the
+  ±10 V of a real machine. Problems are scaled into this range.
+- **Inverting:** summers and integrators invert, as their operational
+  amplifiers did. A summer gives −(x1 + x2 + …); an inverter is a summer with
+  one input.
+- **Input weights** are 1 or 10 per input, chosen in the IDE; the number is
+  written at the input, as in the symbol.
+- **Coefficient potentiometers** set 0 ≤ a ≤ 1. Negative coefficients come
+  from an inverter, as on the real machine.
+- **Overload:** an element whose output exceeds ±1 MU lights its overload lamp
+  (sticky until the next IC). Values are limited at ±1.25 MU, like an
+  amplifier at its supply rails, so an overloaded patch shows the typical
+  clipped curves instead of numbers wrapping around.
+
+### 3.2 Element set (decision D2, decided 2026-12-12)
+
+| Element | Count | Inputs | Function |
+|---|---|---|---|
+| Integrator | 16 | up to 4 weighted inputs, IC input | y = −(IC + k0 ∫ Σ wᵢ·aᵢ·xᵢ dt); time scale k0 = 1, 10, 100, 1000 |
+| Summer / inverter | 32 | up to 4 weighted inputs | y = −Σ wᵢ·aᵢ·xᵢ |
+| Coefficient potentiometer | 64 | 1 | y = a·x, 0 ≤ a ≤ 1 (folded into the next input's coefficient, see 4.2) |
+| Multiplier | 8 | 2 | y = x1·x2 |
+| Function generator | 4 | 1 | y = f(x) from a 1024-point table with linear interpolation (sin, abs, sqrt, dead zone, saturation, diode breakpoints, any curve) |
+| Comparator + switch | 4 | a, b, control c (weighted sum) | y = a if c ≥ 0, else b |
+| Reference | — | — | +1 and −1 MU |
+| Analog input | 2..9 | — | XADC channels (shield A0..A5 and the differential pairs), in MU |
+| Signal generator | 4 | — | y = A·wave(2π·f·t), sine, ramp or square, f = 0 … 50 kHz, A = 0 … 1; phase 0 in IC, stopped in HOLD (added 2026-12-12 at the user's request; not a classic element) |
+| Analog output (DAC) | 2..4 | 1 | to an oscilloscope (D3) |
+| Noise source | 1 | — | pseudo-random noise, ±1 MU (optional) |
+
+That is about the size of a mid-range tabletop machine of the 1960s. The
+counts are parameters of the RTL and can grow later without changing the
+design.
+
+## 4. The engine (FPGA)
+
+### 4.1 Frame and real time
+
+- Engine clock 200 MHz (Zynq FCLK), **frame = 200 clocks = 1 µs**, so the
+  frame rate is exactly 1 MHz, independent of the patch size: a frame that
+  needs fewer clocks waits for the next start. Time on the machine is
+  therefore exact to the crystal (±50 ppm).
+- **Capacity:** one MAC lane handles one input term per clock. Two lanes
+  (value RAM read on both ports) give 400 input terms per frame. The full
+  element set of 3.2 uses 264 terms with every input used (260 inputs and IC values, 4 DAC outputs), so it fits with 34 % margin.
+  *Corrected by phase 3 (4.8):* the limit is the frame's clocks, not its
+  terms. Each element starts on a pair of its own and a reader waits for its
+  writer's result, so a frame needs 59 clocks for the smallest examples and
+  about 250 for a random patch that uses the whole machine. Every example
+  fits 1 µs; a patch that uses everything needs the 2 µs frame (see 4.8).
+- Fallback if 200 MHz misses timing: 100 MHz and a 2 µs frame (500 kHz),
+  with the same table.
+
+### 4.2 Element table
+
+Two memories, both double-buffered:
+
+| Memory | Entry | Content |
+|---|---|---|
+| Element list | one per element, in evaluation order | type, output slot, first term, number of terms, parameter (time scale, function table, comparator mode) |
+| Term list | one per input term | source value slot, coefficient |
+
+A potentiometer costs no frame time: the IDE folds its setting into the
+coefficient of every input it feeds (coefficient = a × weight). A potentiometer
+whose output is probed or goes to the DAC gets a value slot of its own (a
+one-term summer without inversion).
+
+### 4.3 Evaluation order and integration
+
+One frame:
+
+1. Sources: references, XADC values, noise, integrator outputs (their state).
+2. Algebraic elements (summers, multipliers, function generators, comparators)
+   in **topological order**, which the IDE computes when it builds the table.
+   Each reads the newest values, so a chain of summers settles within one frame.
+3. Integrators update their state from their inputs.
+
+**Algebraic loops** (feedback without an integrator, as used on real machines
+for division and square roots with high-gain amplifiers) have no topological
+order. The IDE marks them; a loop can be allowed with a one-frame delay in it,
+which is a decision of the user per loop.
+
+The **integration method** is decision D6, made by measurement with the C#
+model (phase 1) before any RTL is written:
+
+| Method | Frame cost | Note |
+|---|---|---|
+| Explicit Euler, all integrators at frame end | 1 pass | simplest; an undamped oscillator's amplitude grows slowly |
+| **Semi-implicit** (integrators in order, later ones see new values) | 1 pass | stable amplitude for oscillators (symplectic Euler), order depends on the patch. **Chosen (D6)** |
+| Heun / trapezoidal | 2 passes | second order, halves the frame rate or the capacity |
+
+Accuracy goal: at least that of a good classic machine (components of 0.01 %,
+about 0.1 % overall), for example an undamped 1 Hz oscillator whose amplitude
+stays within 0.1 % over 100 s. Measured in phase 1 with the chosen method and
+formats: +0.24 ppm over 100 s.
+
+### 4.4 Number format
+
+| Quantity | Format | Range, resolution |
+|---|---|---|
+| Value slot | 32-bit fixed point Q2.30 | ±2 MU (limited at ±1.25), 9.3·10⁻¹⁰ MU |
+| Coefficient (potentiometer × weight) | 25 bits, Q5.20 | 0 … 10 (±16), 9.5·10⁻⁷ |
+| Integrator state | 48 bits (the DSP48 accumulator), Q2.46 | 1 LSB = 1.4·10⁻¹⁴ MU; rounding drift at most 7·10⁻⁹ MU/s, independent of the time scale |
+| Function table | 1025 points (1024 intervals), 32 bits each (Q2.30, as the values), linear interpolation with 21 fraction bits | phase 3 keeps the model's full width; four tables in two banks fill 16 block RAMs (18 Kb) |
+| Generator phase | 48 bits per period, advanced by a step every OP frame (DDS) | frequency step 3.6·10⁻⁹ Hz; sine from a 1024-point table, interpolated with the next 22 phase bits |
+
+A value × coefficient product needs two DSP48 slices (25 × 18 each); the
+multiplier element (32 × 32) uses four, or one lane for two clocks. Formats are
+part of D2 and are confirmed with the C# model.
+
+### 4.5 Modes and control
+
+- **IC:** integrators hold their initial condition (output = −IC).
+- **OP:** compute.
+- **HOLD:** integrators stop and keep their values; algebraic elements keep
+  computing, so outputs can be read and potentiometers changed.
+- **REP (repetitive operation):** a sequencer alternates IC for t_IC and OP for
+  t_OP (each 1 µs … 100 s), so the oscilloscope shows a steady picture of a
+  run that repeats 1 … 1000 times a second.
+- **Single run:** IC, one OP period, HOLD.
+- **Halt on overload** (option): switches to HOLD at the first overload.
+- Time scale k0 per integrator, and a global factor on all of them, as on the
+  machines' time-scale switches. The IDE folds the global factor into every
+  integrator's k0 when it builds the table (product at most 1000), so the
+  engine needs no register for it. Signal generators keep their frequency.
+
+### 4.6 Readout
+
+- **DVM:** any value slot can be read at any time (one AXI read).
+- **Overload flags and peak values:** per element, sticky until IC. The peak
+  value (largest |y| in the run) is the scaling help of the IDE (6.5).
+- **Capture unit:** 4 channels, each any value slot, with a decimation factor;
+  starts at the beginning of OP (in REP: every run) or on a comparator.
+  Up to 8192 samples per channel in block RAM. A 3 s run decimated to 2048
+  points per channel is 16 KB.
+- **DAC outputs:** 2 to 4 channels, any value slot, updated every frame or at
+  the DAC's rate.
+- **Digital:** comparator outputs to shield pins, shield pins as switch inputs.
+
+### 4.7 Resources (estimate)
+
+| Part | LUTs | DSP48 | Block RAM (36 Kb) |
+|---|---|---|---|
+| Two MAC lanes, multiplier path, limiter | 2,000 | 8 | — |
+| Tables (double-buffered), values, states | 1,000 | — | 6 |
+| Function tables | 300 | — | 4 |
+| Capture (4 × 8192 × 16 bit) | 500 | — | 16 |
+| Sequencer, flags, peaks, AXI-Lite, DAC, XADC | 1,500 | — | 1 |
+| **Total** | **about 5,300** | **8** | **27** |
+
+The Zynq-7020 has 53,200 LUTs, 220 DSP48 slices and 140 block RAMs, so there
+is room for more elements or a second engine. The estimate would also fit the
+smaller Zynq-7010 of the Arty Z7-10 (17,600 LUTs, 60 block RAMs); supporting
+it is not part of this draft.
+
+*Measured in phase 3 (4.8):* the engine alone uses 5,458 LUTs (1,040 of them as
+distributed RAM), 6,889 flip-flops, 20 DSP48 slices and 38 block RAMs (36 Kb),
+capture, AXI and DAC not yet included. 32 of the block RAMs are the function
+tables: four tables in two banks at 32 bits, held twice for the two points of
+the interpolation. Interleaving even and odd points would halve that if room
+is ever short.
+
+### 4.8 The RTL engine (phase 3, 2026-12-13)
+
+`fpga/rtl/ac_engine.sv` is one module with a write port (a 512-word queue)
+and a read port. It computes exactly what the C# model computes: the
+testbench compares every value, peak, overload flag, integrator state and
+generator phase with the model after every frame.
+
+**The pair stream.** The host (`HardwareImage` in the engine library) turns
+the table into a stream of *pairs*: two terms, one per MAC lane, and an
+information word (kind, unit, output slot, first, last). Each element starts
+on a pair of its own, so the lanes never mix two elements. A term word holds
+the coefficient (Q5.20), the source slot and a class: every mode, IC only (the
+IC input of an integrator) or OP only (its other inputs). In HOLD the
+integrators are skipped altogether.
+
+**Pipeline.** Three clocks fetch a pair from block RAM. The head stage checks
+whether a slot the pair reads is still being computed (a pending bit per
+slot, looked up a clock ahead) and whether the writeback is free at the
+element's latency (a reservation shift register). Then each lane reads its
+value (distributed RAM, one copy per lane and one for the host), multiplies
+(two DSP48 slices), rounds and accumulates. The element units follow:
+
+| Kind | Result after the last pair | A reader can issue after |
+|---|---|---|
+| Summer, scale, comparator | 7 clocks | 11 clocks |
+| Multiplier, function generator, integrator | 15 clocks | 19 clocks |
+| Signal generator | 18 clocks | 22 clocks |
+
+The writeback limits the value, sets the overload flag, writes the value
+slot and clears its pending bit; three more clocks compare and write the
+peak. Integrator and generator states belong to their unit (I1 is unit 0);
+they change only in the frame's own writeback, so a reader in the same frame
+gets the old output as the semi-implicit method (D6) demands.
+
+**Ordering.** Any order of the table is correct as long as a reader of a new
+value comes after its writer, and a reader of the old value (a feedback)
+before it. Within these rules a list scheduler on the host
+(`HardwareImage.Schedule`) fills the waits with independent elements, by
+critical path. The results are the same bit for bit; the frames get shorter
+(Lorenz 102 → 80 clocks, the whole machine 426 → 249). The host's estimate of
+a frame's clocks matches the RTL within 2 clocks, so the IDE can check a
+patch against the frame before it is loaded.
+
+**Control.** Host writes are applied only between frames; a frame starts
+when the queue is empty. Two table banks: the host writes the idle one and
+switches with one write. The sequencer (IC, OP, HOLD, REP, single run) is the
+model's `NextMode`. A period register starts a frame every N clocks (0: a
+frame for each Step write, as the testbench does); a frame still running at
+the next start counts as *late*.
+
+**Register map** (word addresses; values 64 bits wide):
+
+| Write | Address | Read | Address |
+|---|---|---|---|
+| value slot (inputs, references) | 0x0000 + slot | value slot | 0x0000 + slot |
+| mode: 0 IC, 1 OP, 2 HOLD | 0x0100 | peak | 0x0100 + slot |
+| IC frames, OP frames | 0x0101, 0x0102 | overload flags, 32 per word | 0x0200 + word |
+| start: 1 REP, 2 single run | 0x0103 | status: mode, any overload, bank, idle | 0x0300 |
+| period (clocks per frame, 0 = step) | 0x0104 | frames, run frames | 0x0301, 0x0302 |
+| step (frames to compute) | 0x0105 | clocks of the last and the longest frame | 0x0303, 0x0304 |
+| bank to switch to | 0x0106 | late frames | 0x0305 |
+| clear states (bits 0–15 integrators, 16–19 generators) | 0x0107 | integrator state, Q2.46 | 0x0310 + unit |
+| pair count of bank 0, 1 | 0x0108, 0x0109 | generator phase | 0x0320 + unit |
+| integrator gain k0·h·2^50 | 0x0200 + bank·16 + unit | | |
+| generator step, amplitude, waveform | 0x0240 + bank·16 + unit·4 + 0..2 | | |
+| term words, information words | 0x1000, 0x1400, 0x1800 + bank·0x200 + pair | | |
+| function points (1025 per table) | 0x4000 + bank·0x2000 + table·0x800 + point | | |
+
+**Verification.** `tools/RtlVectors` runs the model on the eleven examples
+and three random patches (gentle, with overloads, the whole machine: 74
+elements, 267 terms) through IC, OP, changed coefficients, HOLD with new
+inputs, REP, a single run and a bank switch, 2,350 frames each, and writes
+every write and every expected result. `fpga/sim/run_sim.ps1` replays them
+in the Vivado simulator: **all 14 cases bit-exact, 32,900 frames, 0
+mismatches**, plus a check of the frame clock (timed frames, late count).
+
+| Example | Clocks per frame | | Example | Clocks per frame |
+|---|---|---|---|---|
+| Harmonic oscillator | 59 | | Rössler attractor | 68 |
+| Damped mass-spring | 59 | | Predator and prey | 59 |
+| Pendulum | 78 | | Bouncing ball | 71 |
+| Van der Pol | 97 | | Heat conduction | 70 |
+| Duffing | 97 | | Low-pass filter | 62 |
+| Lorenz attractor | 79 | | Random patches | 146, 151, 247 |
+
+**Timing.** Placed and routed alone (out of context) on the XC7Z020-1 with a
+5 ns clock: **200 MHz met**, worst setup slack +0.075 ns, hold +0.053 ns,
+no failing endpoint. The first build missed by 3.1 ns; the fixes were extra
+pipeline stages where they cost nothing at the frame's start or end: the
+peak's read, compare and write over three clocks, the frame start registered
+(one clock later), host writes decoded a clock ahead, counters without wide
+compares, the multiplier's limit split into compare and select, and the
+pending bits looked up a clock ahead. They add about 7 clocks to every frame,
+which the clock estimate includes. The routed netlist runs the same
+testbench bit-exact (`run_sim.ps1 -Netlist`). The fallback of 100 MHz is not
+needed. Inside the full design (AXI, capture, DAC) the margin is small, so
+the phase 4 build may need one of the same fixes again.
+
+**Capacity, corrected.** The 400 terms of 4.1 assumed that the lanes are
+never idle. They are, while a reader waits for its writer: the frame's
+clocks follow the longest chain of dependent elements, plus about 10 clocks
+of start, fetch and writeback. All examples need less than half of the 200
+clocks. A patch that uses the whole machine needs about 250, so it runs with
+the 2 µs frame. Since the step h is folded into every integrator's gain and
+every generator's phase step, the IDE can choose the frame per patch (1 µs
+when the estimate fits, 2 µs otherwise) without any change to the engine;
+this is decision D8, decided 2026-12-13 for the per-patch frame.
+
+*Built the same day (IDE 0.5.0):* `Translator.BuildForMachine` builds the table
+for 1 µs and keeps it when `HardwareImage.FrameClocks` fits 200 clocks, else
+builds it for 2 µs (400 clocks); a patch that needs more is refused. The old
+check of 400 terms is gone. The model engine takes a table with the other
+frame at the next frame boundary, the simulator paces and sweeps at the
+table's frame rate (REP and single run restart with the new frame counts), and
+the status bar shows the frame and the clocks, for example *1 µs frame · 59 of
+200 clocks*. `HardwareImage.PeriodClocks` gives the Period register's value
+for phase 4. The signal generators keep their 50 kHz limit; on the 2 µs frame
+that is 10 frames per period.
+
+## 5. ARM program and protocol
+
+Bare metal on Cortex-A9 core 0:
+
+- carries the IDE's commands from the USB serial port to the engine's AXI-Lite
+  registers: write shadow table, switch tables, write coefficient, mode and
+  REP times, read values, flags, peaks, capture data, board identification;
+- framed binary messages with a checksum; every command is answered;
+- later (phase 6): a startup patch stored in the QSPI flash, so the board runs
+  a problem without a PC, and Ethernet for continuous streaming.
+
+**Bandwidth.** Patch and potentiometer commands are small (a turned knob is
+one word). The scope needs more: in REP, one capture per run (16 KB) fits the
+serial port at 921,600 baud about five times a second; continuous OP with four
+channels at 50 kS/s needs about 3.2 Mbit/s. Decision D4.
+
+## 6. The IDE
+
+Windows, WPF on .NET 10 (D5), no installation needed, with an offline mode.
+
+### 6.1 Patch panel
+
+- A grid with the classic symbols of section 3. Every element has the number
+  of its place in the machine (I1 … I16, S1 … S32, P1 … P64, M1 … M8, F1 … F4,
+  C1 … C4), as on a real patch field.
+- The palette shows what is left (*Integrator 14 of 16 free*), because the
+  machine is finite, as the real ones were.
+- Wires are drawn from an output to an input and routed at right angles. Any
+  segment of a wire can be dragged sideways; the corners follow and are saved
+  with the patch ("Automatic route" restores the routing). A
+  potentiometer is placed into a wire.
+- A symbol can be turned in 90° steps (R, Shift+R); its writing stays upright. Input weights (1 or 10) are set per
+  input with a right-click.
+- Every change is live (section 2). The status bar shows SIM or the board,
+  the frame rate and the number of input terms in use.
+
+### 6.2 Potentiometers
+
+- The setting is shown in the circle (0.500). Mouse wheel for coarse steps,
+  Shift + wheel for fine steps, or type the value.
+- Every potentiometer can carry a name (*k spring*, *d damping*) shown beside
+  it.
+
+### 6.3 Run control
+
+IC, OP, HOLD, REP and Single run as backlit keys (section 6.8); REP times; the
+global time scale as a rotary switch; halt on overload. Overload lamps light
+on the symbols themselves and on the rack's modules.
+
+### 6.4 Scope and DVM
+
+- Four channels; a wire is put on a channel by clicking it (its colour then
+  shows the channel).
+- Time display and XY display, triggered on the start of each run; in REP the
+  traces of the last runs fade out like a persistent screen.
+- One time base for every mode (added 2026-12-13): the sweep length is a fixed
+  time or "= OP time" (the default). In manual OP the sweeps after the first
+  start when channel A rises through zero; with A off, or no zero crossing
+  within one sweep length, the sweep runs free (AUTO). The screen shows the
+  time per division, the sweep length and the trigger.
+- Hovering over a wire shows its value (DVM). Cursors, export as CSV and PNG.
+
+### 6.5 Scaling help
+
+After a run, every element shows its peak value. Elements above 0.9 MU are
+marked, and an overloaded one names the wire where the scale factor has to
+change: the Scaling tab gives each integrator, summer or multiplier above 0.9
+MU (or below 0.1 MU) a factor c that brings its peak to about 0.8 MU, and the
+cords where it goes: the cords into it (and its IC) × c, the cords it feeds
+× 1/c, as new potentiometer settings or weights. Selected, these cords are
+highlighted on the panel. In REP the help uses the last complete run.
+
+The Equations tab shows the equations of the patch, derived from the drawing:
+potentiometers, summers and multipliers written out, so every integrator's
+derivative is a polynomial in the integrator outputs (and function,
+comparator, generator and input values), with every inversion, weight and time
+scale; to check a patch against the problem it should solve.
+
+### 6.6 Offline simulator
+
+A C# engine, bit-exact with the FPGA (same formats, same order, same
+limiting). It runs the IDE without a board and is the reference for the RTL
+tests (7).
+
+### 6.7 Files and examples
+
+Patches are saved as readable JSON files. Example library: harmonic
+oscillator, damped mass-spring, pendulum (sin from a function generator), Van
+der Pol, Duffing, Lorenz, Rössler, predator–prey, bouncing ball (comparator),
+heat conduction in a rod (method of lines). Help on every element (F2) and the
+manual (F1), as in the earlier apps.
+
+### 6.8 Two views and the instrument look (added 2026-12-13)
+
+The user asked for a second interface after the classic machines (modules in a
+rack, banana jacks and cables, backlit keys, nixie tubes) and for an
+instrument look of the editor. A clickable mockup of both was approved first.
+The design is original: no maker's names, marks or panel layouts are copied.
+
+- **One patch, two views.** The patch editor (F9) and the rack (F10) show the
+  same document; a change in one is a change in the other, with one undo
+  history. The view is not saved with the patch.
+- **Shared kit** (`Retro.cs`), drawn as shaded vectors: raised panels and
+  screws, lamps with a halo, keys with a lamp in the cap, skirted knobs, banana
+  jacks and plugs, nixie tubes (Bahnschrift Light, an orange glow).
+- **Front panel** for both views: the mode keys IC, OP, HOLD, REP, SINGLE lit
+  in their colours; IC and OP times; rotary switches for the global time scale
+  and the sweep (click, Shift+click or right click back, mouse wheel); OP and
+  overload lamps with halt; the scope display; a six-tube nixie voltmeter
+  showing whatever the mouse points at, else the selected (editor) or
+  addressed (rack) element; the view keys PATCH and RACK. Warm grey on the
+  rack, cool instrument grey on the editor.
+- **Editor:** blueprint paper with a 40-unit grid; symbols with a light
+  gradient and a soft shadow (on symbols and cords alike); overload lamps with
+  a halo; the value tip as a dark plate with amber figures; the module drawer
+  as raised keys. View → Dark panel keeps the flat dark look.
+- **Scope:** a CRT in a bezel, a curved green-black face, traces with a
+  phosphor halo, a faint reflection.
+- **Rack:** every module of the machine has its fixed place in coloured
+  fields: integrators, multipliers, functions; summers 1–16, comparators,
+  references; summers 17–32, generators, analog inputs, the scope's four
+  channel jacks; potentiometers 1–32 and 33–64 with ten-turn dials and
+  counters. Jack collars: red outputs (three bused jacks per module,
+  potentiometers two; more cables stack on them), black inputs, yellow IC,
+  the trace colour for the scope. Weighted inputs have a tag that shows the
+  plugged cable's weight (click: 1 or 10). Cables hang in a curve that sags
+  with its length and are coloured by length (yellow, red, blue, black), with
+  a shadow. A module not in use is dimmed; plugging a cable into it puts it
+  on the patch, and its symbol goes where the editor has room. Dragging a
+  cable out of its input carries it to another jack or leaves it out; a
+  double click pulls it; a reference's switch sets ±1; the wheel turns a
+  dial; a module's name puts it on the voltmeter; right click gives the same
+  menus as in the editor (without typing in place and turning).
+
+## 7. Verification
+
+- **C# engine:** unit tests per element (limits, overload, ordering, modes);
+  every example against a double-precision Runge-Kutta reference within a
+  stated tolerance.
+- **RTL:** a unit testbench of the engine alone, fed with tables and inputs
+  from the C# model and compared **bit-exact** over a few thousand frames.
+  No long full-system simulations.
+- **Board:** the same patch in SIM and on the board, captures compared
+  bit-exact. Analog outputs checked with an oscilloscope (frequency, amplitude,
+  XY shapes).
+
+## 8. Phases
+
+| Phase | Content | Done when |
+|---|---|---|
+| 1 | C# engine and tests; measurements for D2 and D6 | examples meet the accuracy goal; formats and method chosen |
+| 2 | IDE offline: patch panel, potentiometers, modes, scope, files, examples | the user has patched and run the examples in SIM and approved the look |
+| 3 | RTL engine with its unit testbench | bit-exact with the model; timing met at 200 MHz (or the fallback) |
+| 4 | Board: block design, ARM program, protocol; IDE connects | the examples run live on the board, captures bit-exact with SIM |
+| 5 | Outside world: DAC to the oscilloscope, XADC inputs, comparator pins | Lorenz attractor on the oscilloscope in XY; a real signal through a patched filter |
+| 6 | Continuous streaming (faster serial or Ethernet), startup patch in flash | continuous OP on the IDE scope; the board runs a patch without a PC |
+| 7 | Manual, help, release | published release |
+| 8 (option) | Hybrid: the engine beside the dual-core Forth, Forth words to set potentiometers, start runs and read results | decision D1 |
+
+Each phase is confirmed by the user before the next starts.
+
+## 9. Risks
+
+- **200 MHz** for BRAM, two DSP48 stages and the limiter may need extra
+  pipeline stages; the fallback is 100 MHz with a 2 µs frame. *Phase 3:* met
+  for the engine alone with +0.075 ns; the full design of phase 4 has to keep it.
+- **Integration error** differs from a real machine's (drift, offset and
+  bandwidth limits there; discretisation here). Stiff problems and very high
+  time scales (k0 = 1000 with weight 10 gives 10⁴/s, ω·h = 0.01) need the
+  measurements of phase 1.
+- **Serial bandwidth** limits continuous OP on the IDE scope until phase 6.
+- **DAC quality** decides how good the oscilloscope picture is; the
+  oscilloscope needs an XY mode.
+
+## 10. Open decisions
+
+| # | Question | Options | Recommendation |
+|---|---|---|---|
+| D0 | Name, repository | working title *FPGA Analog Computer*; public or private | **name decided 2026-12-13: FANACOM** (FPGA analog computer); repository public (recommended), to be confirmed |
+| D1 | Standalone or hybrid | (a) own bitstream, ARM program and IDE; (b) inside the dual-core Forth firmware | (a) first, with the engine as a self-contained AXI-Lite block, so phase 8 can add it to the Forth firmware |
+| D2 | Element counts, number formats, lanes | section 3.2 and 4.4 | **decided 2026-12-12:** counts as in 3.2; values Q2.30, coefficients Q5.20, states Q2.46; 2 MAC lanes (measured, phase1-report.md) |
+| D3 | DAC for the oscilloscope | Digilent Pmod DA2 (2 × 12 bit) or two Pmod DA3 (16 bit) on the fast Pmods; a dual parallel high-speed DAC module on the shield; R-2R ladder | decide after checking the datasheets (settling time, rate) in phase 5 |
+| D4 | Host link | serial port with one capture per run; faster serial (to be tested on the board's FTDI); Ethernet | serial for phases 2 to 5, Ethernet in phase 6 |
+| D5 | IDE technology and look | WPF on .NET 10 with the classic symbols | **decided 2026-12-12: classic symbols**; WPF as in the earlier apps |
+| D6 | Integration method, frame rate | Euler, semi-implicit, Heun; 1 MHz or 500 kHz | **decided 2026-12-12:** semi-implicit, 1 µs frame; fallback 2 µs with the same method |
+| D7 | Sign convention | classic inverting summers and integrators; non-inverting option | classic only, as on the real machines |
+| D8 | Frame for patches that do not fit 1 µs (4.8) | refuse them; 2 µs for all patches; per patch: 1 µs when the clock estimate fits, else 2 µs | **decided 2026-12-13:** per patch, chosen by the IDE from the clock estimate and shown in the status bar |
+
+## 11. References
+
+- Bernd Ulmann: *Analog Computing*, 2nd ed., De Gruyter Oldenbourg, 2022.
+- Bernd Ulmann: *Analog and Hybrid Computer Programming*, De Gruyter, 2020.
+- Granino A. Korn, Theresa M. Korn: *Electronic Analog Computers*, McGraw-Hill, 1956.
+- Wolfgang Giloi, Rudolf Lauber: *Analogrechnen*, Springer, 1963.
+- Digilent: Arty Z7 Reference Manual.
+- AMD: *Zynq-7000 SoC Technical Reference Manual* (UG585), *7 Series DSP48E1
+  Slice* (UG479), *7 Series XADC* (UG480).

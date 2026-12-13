@@ -1,0 +1,360 @@
+<Window x:Class="AnalogComputer.Ide.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:AnalogComputer.Ide"
+        Title="FANACOM" Width="1560" Height="940" MinWidth="980" MinHeight="600"
+        WindowStartupLocation="CenterScreen" UseLayoutRounding="True" Icon="app.ico"
+        FontFamily="Segoe UI" FontSize="12.5">
+    <Window.Background>
+        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="#8A9CAB" Offset="0" />
+            <GradientStop Color="#71859A" Offset="1" />
+        </LinearGradientBrush>
+    </Window.Background>
+    <Window.Resources>
+        <!-- engraved captions on the front panel -->
+        <Style x:Key="Caption" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="Bahnschrift" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="FontStretch" Value="Condensed" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Foreground" Value="#3B4651" />
+            <Setter Property="Margin" Value="3,0,0,2" />
+            <Setter Property="Effect">
+                <Setter.Value>
+                    <DropShadowEffect Color="White" ShadowDepth="1" Direction="270" BlurRadius="0" Opacity="0.8" />
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="Group" TargetType="StackPanel">
+            <Setter Property="Margin" Value="0,0,13,0" />
+            <Setter Property="VerticalAlignment" Value="Top" />
+        </Style>
+        <Style x:Key="Small" TargetType="TextBox">
+            <Setter Property="Width" Value="50" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Margin" Value="3,0" />
+            <Setter Property="FontFamily" Value="Consolas" />
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="Foreground" Value="#F3F0E6" />
+            <Setter Property="CaretBrush" Value="#FFB066" />
+            <Setter Property="Background" Value="#14171A" />
+            <Setter Property="BorderBrush" Value="#59636D" />
+            <Setter Property="HorizontalContentAlignment" Value="Right" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Padding" Value="2,0,4,0" />
+        </Style>
+        <Style x:Key="Unit" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="Bahnschrift" />
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="Foreground" Value="#24303B" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <!-- the module drawer: raised keys -->
+        <Style x:Key="PaletteButton" TargetType="Button">
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Margin" Value="0,3" />
+            <Setter Property="Padding" Value="10,0" />
+            <Setter Property="Height" Value="34" />
+            <Setter Property="FontFamily" Value="Bahnschrift" />
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="FontStretch" Value="SemiCondensed" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <Border CornerRadius="5" Background="#8E9AA6" Margin="0,3,0,-3" />
+                            <Border x:Name="cap" CornerRadius="5" BorderBrush="#7D8995" BorderThickness="1" Padding="{TemplateBinding Padding}">
+                                <Border.Background>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                        <GradientStop Color="#FAFBFC" Offset="0" />
+                                        <GradientStop Color="#DCE2E8" Offset="1" />
+                                    </LinearGradientBrush>
+                                </Border.Background>
+                                <ContentPresenter VerticalAlignment="Center" />
+                            </Border>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="cap" Property="BorderBrush" Value="#F28C28" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="cap" Property="Margin" Value="0,2,0,-2" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="cap" Property="Opacity" Value="0.55" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="Bezel" TargetType="Border">
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="Padding" Value="9" />
+            <Setter Property="Background">
+                <Setter.Value>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#5D6C79" Offset="0" />
+                        <GradientStop Color="#45525E" Offset="1" />
+                    </LinearGradientBrush>
+                </Setter.Value>
+            </Setter>
+            <Setter Property="Effect">
+                <Setter.Value>
+                    <DropShadowEffect Color="#0B1A2A" ShadowDepth="3" Direction="270" BlurRadius="8" Opacity="0.35" />
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <DockPanel>
+        <Menu DockPanel.Dock="Top" Background="#E4E9EE" Padding="2">
+            <MenuItem Header="_File">
+                <MenuItem Header="_New" InputGestureText="Ctrl+N" Click="New_Click" />
+                <MenuItem Header="_Open…" InputGestureText="Ctrl+O" Click="Open_Click" />
+                <MenuItem Header="_Save" InputGestureText="Ctrl+S" Click="Save_Click" />
+                <MenuItem Header="Save _as…" Click="SaveAs_Click" />
+                <Separator />
+                <MenuItem Header="Export scope as _CSV…" Click="ExportCsv_Click" />
+                <MenuItem Header="Export scope as _PNG…" Click="ExportPng_Click" />
+                <Separator />
+                <MenuItem Header="E_xit" Click="Exit_Click" />
+            </MenuItem>
+            <MenuItem Header="_Edit">
+                <MenuItem Header="_Undo" InputGestureText="Ctrl+Z" Click="Undo_Click" />
+                <MenuItem Header="_Redo" InputGestureText="Ctrl+Y" Click="Redo_Click" />
+                <Separator />
+                <MenuItem Header="_Delete" InputGestureText="Del" Click="Delete_Click" />
+            </MenuItem>
+            <MenuItem Header="E_xamples" x:Name="ExamplesMenu" />
+            <MenuItem Header="_View">
+                <MenuItem Header="Patch _editor" x:Name="PatchViewItem" InputGestureText="F9" Click="PatchView_Click" />
+                <MenuItem Header="_Rack" x:Name="RackViewItem" InputGestureText="F10" Click="RackView_Click" />
+                <Separator />
+                <MenuItem Header="_Peak values" x:Name="PeaksItem" IsCheckable="True" Click="Peaks_Click" />
+                <MenuItem Header="_Dark panel" x:Name="DarkItem" IsCheckable="True" Click="Dark_Click" />
+                <Separator />
+                <MenuItem Header="Zoom _in" InputGestureText="Ctrl+Wheel" Click="ZoomIn_Click" />
+                <MenuItem Header="Zoom _out" Click="ZoomOut_Click" />
+                <MenuItem Header="Zoom _100 %" Click="Zoom100_Click" />
+                <MenuItem Header="Zoom to _fit" Click="ZoomFit_Click" />
+            </MenuItem>
+            <MenuItem Header="_Help">
+                <MenuItem Header="_How to patch" InputGestureText="F1" Click="HowTo_Click" />
+                <MenuItem Header="_About" Click="About_Click" />
+            </MenuItem>
+        </Menu>
+
+        <!-- the front panel: run keys, time scale, scope, voltmeter, view -->
+        <Border DockPanel.Dock="Top" x:Name="FrontBar" BorderBrush="#7E8A96" BorderThickness="0,1,0,1" Padding="12,8,12,6">
+            <Border.Background>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                    <GradientStop Color="#EDF0F2" Offset="0" />
+                    <GradientStop Color="#CBD2D8" Offset="1" />
+                </LinearGradientBrush>
+            </Border.Background>
+            <WrapPanel VerticalAlignment="Center">
+                <Border CornerRadius="3" Padding="12,6,14,6" Margin="0,4,18,6" VerticalAlignment="Top">
+                    <Border.Background>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                            <GradientStop Color="#3D4A56" Offset="0" />
+                            <GradientStop Color="#1E252C" Offset="1" />
+                        </LinearGradientBrush>
+                    </Border.Background>
+                    <StackPanel>
+                        <TextBlock Text="FANACOM" Foreground="#EEF3F7" FontFamily="Bahnschrift" FontWeight="SemiBold" FontStretch="Condensed" FontSize="17" />
+                        <TextBlock x:Name="MachineText" Text="SIM · 1 MHz" Foreground="#9FB4C6" FontFamily="Bahnschrift" FontStretch="Condensed" FontSize="11.5" />
+                    </StackPanel>
+                </Border>
+
+                <StackPanel Style="{StaticResource Group}">
+                    <TextBlock Style="{StaticResource Caption}" Text="MODE" />
+                    <StackPanel Orientation="Horizontal">
+                        <local:BacklitKey x:Name="IcButton" Content="IC" Light="#FFB000" Click="Ic_Click" ToolTip="Initial condition: the integrators hold their IC (F8)" />
+                        <local:BacklitKey x:Name="OpButton" Content="OP" Light="#3DDC5A" Click="Op_Click" ToolTip="Operate: compute (F5)" />
+                        <local:BacklitKey x:Name="HoldButton" Content="HOLD" Light="#FFE14D" Click="Hold_Click" ToolTip="Hold: the integrators stop and keep their values (F7)" />
+                        <Rectangle Width="1" Height="26" Fill="#9AA5AF" Margin="6,0" />
+                        <local:BacklitKey x:Name="RepButton" Content="REP" Light="#4DA3FF" Click="Rep_Click" ToolTip="Repetitive operation: IC and OP again and again (F6)" />
+                        <local:BacklitKey x:Name="SingleButton" Content="SINGLE" Light="#F4F4F4" Click="Single_Click" ToolTip="One run: IC, OP, then HOLD" />
+                    </StackPanel>
+                </StackPanel>
+
+                <StackPanel Style="{StaticResource Group}">
+                    <TextBlock Style="{StaticResource Caption}" Text="RUN TIMES" />
+                    <StackPanel Orientation="Horizontal" Margin="0,3,0,0">
+                        <TextBlock Style="{StaticResource Unit}" Text="IC" />
+                        <TextBox x:Name="IcBox" Style="{StaticResource Small}" LostFocus="RunBox_LostFocus" KeyDown="RunBox_KeyDown" ToolTip="IC time in milliseconds" />
+                        <TextBlock Style="{StaticResource Unit}" Text="ms" Margin="0,0,10,0" />
+                        <TextBlock Style="{StaticResource Unit}" Text="OP" />
+                        <TextBox x:Name="OpBox" Style="{StaticResource Small}" LostFocus="RunBox_LostFocus" KeyDown="RunBox_KeyDown" ToolTip="OP time in seconds" />
+                        <TextBlock Style="{StaticResource Unit}" Text="s" />
+                    </StackPanel>
+                </StackPanel>
+
+                <StackPanel Style="{StaticResource Group}">
+                    <TextBlock Style="{StaticResource Caption}" Text="TIME SCALE" />
+                    <local:RotarySwitch x:Name="TimeScaleBox" LabelWidth="44"
+                                        ToolTip="Global time scale: a factor on every integrator's k0, as the time-scale switch of the classic machines (k0 × factor up to 1000). Click: next, Shift+click or right click: back, or the mouse wheel. Signal generators keep their frequency." />
+                </StackPanel>
+
+                <StackPanel Style="{StaticResource Group}">
+                    <TextBlock Style="{StaticResource Caption}" Text="OP · OVERLOAD" />
+                    <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                        <local:LampView x:Name="RunLamp" Color="#2FD36A" Diameter="14" VerticalAlignment="Center" ToolTip="Lit while the machine computes (OP)" />
+                        <local:LampView x:Name="OverloadLamp" Diameter="14" VerticalAlignment="Center" Margin="2,0,0,0" ToolTip="Lit while any element is beyond ±1 machine unit" />
+                        <CheckBox x:Name="HaltBox" Content="halt" VerticalAlignment="Center" Margin="6,0,0,0" FontFamily="Bahnschrift" FontSize="13.5" Click="Halt_Click"
+                                  ToolTip="Halt on overload: HOLD when an element goes beyond ±1 machine unit" />
+                    </StackPanel>
+                </StackPanel>
+
+                <StackPanel Style="{StaticResource Group}">
+                    <TextBlock Style="{StaticResource Caption}" Text="SCOPE" />
+                    <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                        <ComboBox x:Name="DisplayBox" Width="56" SelectionChanged="ScopeBox_Changed" VerticalContentAlignment="Center">
+                            <ComboBoxItem Content="Time" />
+                            <ComboBoxItem Content="XY" />
+                        </ComboBox>
+                        <TextBlock Style="{StaticResource Unit}" Text="X" Margin="8,0,3,0" />
+                        <ComboBox x:Name="XBox" Width="44" SelectionChanged="ScopeBox_Changed" />
+                        <TextBlock Style="{StaticResource Unit}" Text="Y" Margin="6,0,3,0" />
+                        <ComboBox x:Name="YBox" Width="44" SelectionChanged="ScopeBox_Changed" />
+                    </StackPanel>
+                </StackPanel>
+
+                <StackPanel Style="{StaticResource Group}">
+                    <TextBlock Style="{StaticResource Caption}" Text="SWEEP" />
+                    <local:RotarySwitch x:Name="WindowBox" LabelWidth="56"
+                                        ToolTip="Sweep length (the screen's width), the same in every mode. Every run starts a sweep; in manual OP the next sweep starts when channel A rises through zero (free-running if A is off or crosses no zero). Click: next, Shift+click or right click: back, or the mouse wheel." />
+                </StackPanel>
+
+                <StackPanel Style="{StaticResource Group}">
+                    <TextBlock Style="{StaticResource Caption}" x:Name="DvmCaption" Text="DVM" />
+                    <local:NixieDisplay x:Name="Dvm" Text="------"
+                                        ToolTip="Digital voltmeter: the value of the element or cord under the mouse; otherwise of the selected (editor) or addressed (rack) element" />
+                </StackPanel>
+
+                <StackPanel Style="{StaticResource Group}" Margin="0">
+                    <TextBlock Style="{StaticResource Caption}" Text="VIEW" />
+                    <StackPanel Orientation="Horizontal">
+                        <local:BacklitKey x:Name="PatchKey" Content="PATCH" Light="#9AD8FF" Click="PatchView_Click" ToolTip="The patch editor with the classic symbols (F9)" />
+                        <local:BacklitKey x:Name="RackKey" Content="RACK" Light="#FFBF47" Click="RackView_Click" ToolTip="The machine as a rack of modules with banana jacks and cables (F10)" />
+                    </StackPanel>
+                </StackPanel>
+            </WrapPanel>
+        </Border>
+
+        <StatusBar DockPanel.Dock="Bottom" Background="#D9DFE5">
+            <StatusBarItem>
+                <TextBlock x:Name="ModeText" FontWeight="SemiBold" MinWidth="86" />
+            </StatusBarItem>
+            <Separator />
+            <StatusBarItem>
+                <TextBlock x:Name="TimeText" MinWidth="100" />
+            </StatusBarItem>
+            <Separator />
+            <StatusBarItem>
+                <TextBlock x:Name="TermsText" MinWidth="150" />
+            </StatusBarItem>
+            <Separator />
+            <StatusBarItem>
+                <TextBlock x:Name="ErrorText" Foreground="#C62828" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+            </StatusBarItem>
+            <StatusBarItem HorizontalAlignment="Right">
+                <TextBlock x:Name="MessageText" Foreground="#3B4651" />
+            </StatusBarItem>
+        </StatusBar>
+
+        <Grid Margin="8,10,8,8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="PaletteColumn" Width="190" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="8" />
+                <ColumnDefinition Width="470" MinWidth="280" />
+            </Grid.ColumnDefinitions>
+
+            <!-- the module drawer: what the machine has left -->
+            <Border Grid.Column="0" x:Name="Drawer" CornerRadius="6" Padding="10" Margin="0,0,10,0">
+                <Border.Background>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#D9DFE4" Offset="0" />
+                        <GradientStop Color="#BAC4CC" Offset="1" />
+                    </LinearGradientBrush>
+                </Border.Background>
+                <Border.Effect>
+                    <DropShadowEffect Color="#0B1A2A" ShadowDepth="3" Direction="270" BlurRadius="8" Opacity="0.3" />
+                </Border.Effect>
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Top" Style="{StaticResource Caption}" Text="MODULES" Margin="2,0,0,6" />
+                    <TextBlock DockPanel.Dock="Bottom" TextWrapping="Wrap" Foreground="#3E4955" FontSize="11.5" Margin="2,8,0,0"
+                               Text="Click a module, then click on the panel (Shift keeps placing). Drag from an output to an input to plug a cord. Mouse wheel turns a potentiometer (Shift: fine), double click types a value. Right click for weights, time scale and scope channel; 1 to 4 puts the selected element on a channel. R turns the selected symbol (Shift+R back); drag a cord's segment to move it." />
+                    <StackPanel x:Name="PalettePanel" />
+                </DockPanel>
+            </Border>
+
+            <!-- the patch editor and the rack: two views of one patch -->
+            <Border Grid.Column="1" Style="{StaticResource Bezel}">
+                <Grid>
+                    <ScrollViewer x:Name="PanelScroll" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
+                                  PreviewMouseWheel="PanelScroll_PreviewMouseWheel" Background="#EEF3F8">
+                        <Grid x:Name="Surface">
+                            <Grid.LayoutTransform>
+                                <ScaleTransform x:Name="Zoom" ScaleX="1" ScaleY="1" />
+                            </Grid.LayoutTransform>
+                            <local:PaperView x:Name="Paper" />
+                            <local:PanelView x:Name="Panel" />
+                            <Canvas x:Name="Overlay" />
+                        </Grid>
+                    </ScrollViewer>
+                    <ScrollViewer x:Name="RackScroll" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
+                                  PreviewMouseWheel="PanelScroll_PreviewMouseWheel" Background="#1A1C1F" Visibility="Collapsed">
+                        <local:RackView x:Name="Rack" HorizontalAlignment="Left" VerticalAlignment="Top">
+                            <local:RackView.LayoutTransform>
+                                <ScaleTransform x:Name="RackZoom" ScaleX="1" ScaleY="1" />
+                            </local:RackView.LayoutTransform>
+                        </local:RackView>
+                    </ScrollViewer>
+                </Grid>
+            </Border>
+
+            <GridSplitter Grid.Column="2" HorizontalAlignment="Stretch" Background="Transparent" />
+
+            <!-- scope and the problem's description -->
+            <Grid Grid.Column="3">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*" MinHeight="200" />
+                    <RowDefinition Height="10" />
+                    <RowDefinition Height="250" MinHeight="80" />
+                </Grid.RowDefinitions>
+                <Border Grid.Row="0" Style="{StaticResource Bezel}" Padding="0">
+                    <local:ScopeView x:Name="Scope" />
+                </Border>
+                <GridSplitter Grid.Row="1" HorizontalAlignment="Stretch" Background="Transparent" />
+                <TabControl Grid.Row="2" x:Name="InfoTabs" Background="#FFFDF4" BorderBrush="#8B96A1" SelectionChanged="InfoTabs_SelectionChanged">
+                    <TabItem Header="Notes">
+                        <DockPanel Background="#FFFDF4">
+                            <TextBox DockPanel.Dock="Top" x:Name="TitleBox" FontSize="15" FontWeight="SemiBold" Foreground="#23476B" Background="Transparent"
+                                     BorderThickness="0" Margin="4,4,4,2" TextChanged="TitleBox_TextChanged" ToolTip="The patch's title" />
+                            <TextBox x:Name="DescriptionBox" TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" Background="Transparent"
+                                     BorderThickness="0" Margin="4,2,4,4" Foreground="#1D2B3A" TextChanged="DescriptionBox_TextChanged"
+                                     ToolTip="Notes on the problem: equations and scaling (saved with the patch)" />
+                        </DockPanel>
+                    </TabItem>
+                    <TabItem Header="Equations" x:Name="EquationsTab">
+                        <TextBox x:Name="EquationsBox" IsReadOnly="True" FontFamily="Consolas" FontSize="12.5" BorderThickness="0" Background="#FFFDF4"
+                                 Foreground="#1D2B3A" Margin="2" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
+                                 ToolTip="The equations of the patch, derived from the cords: machine units, t in seconds, every inversion and time scale included" />
+                    </TabItem>
+                    <TabItem Header="Scaling" x:Name="ScalingTab">
+                        <DockPanel Background="#FFFDF4">
+                            <TextBlock DockPanel.Dock="Top" x:Name="ScalingHeader" TextWrapping="Wrap" Foreground="#4A5260" Margin="4,4,4,4" />
+                            <ListBox x:Name="ScalingList" BorderThickness="0" Background="Transparent" SelectionChanged="ScalingList_SelectionChanged"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Disabled" />
+                        </DockPanel>
+                    </TabItem>
+                </TabControl>
+            </Grid>
+        </Grid>
+    </DockPanel>
+</Window>

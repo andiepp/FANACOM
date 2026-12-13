@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 470" font-family="Segoe UI, Arial, sans-serif" font-size="13">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#23476b"/>
+    </marker>
+    <style>
+      .s{fill:#fff;stroke:#23476b;stroke-width:1.6}
+      .w{fill:none;stroke:#23476b;stroke-width:1.6}
+      .o{fill:none;stroke:#23476b;stroke-width:1.6;marker-end:url(#a)}
+      .t{fill:#1d2b3a}
+      .g{fill:#4a5260;font-size:12px}
+      .c{fill:#1d2b3a;font-weight:600;font-size:13.5px}
+      .f{fill:#4a5260;font-size:12.5px;font-family:Consolas, monospace}
+    </style>
+  </defs>
+  <rect width="900" height="470" fill="#fff"/>
+  <path d="M225 20 V445 M450 20 V445 M675 20 V445 M20 235 H880" stroke="#e1e6ee" stroke-width="1"/>
+
+  <!-- 1 coefficient potentiometer -->
+  <path class="w" d="M45 110 H86"/>
+  <circle class="s" cx="110" cy="110" r="24"/>
+  <text class="t" x="110" y="115" text-anchor="middle">0.50</text>
+  <path class="o" d="M134 110 H185"/>
+  <text class="g" x="50" y="102">x</text><text class="g" x="170" y="102">y</text>
+  <text class="c" x="112" y="190" text-anchor="middle">Coefficient potentiometer</text>
+  <text class="f" x="112" y="210" text-anchor="middle">y = a·x,  0 ≤ a ≤ 1</text>
+
+  <!-- 2 summer -->
+  <path class="w" d="M250 85 H290 M250 110 H290 M250 135 H290"/>
+  <path class="s" d="M290 65 L290 155 L372 110 Z"/>
+  <text class="g" x="296" y="89">1</text><text class="g" x="296" y="114">1</text><text class="g" x="296" y="139">10</text>
+  <path class="o" d="M372 110 H425"/>
+  <text class="g" x="254" y="79">x1</text><text class="g" x="254" y="104">x2</text><text class="g" x="254" y="129">x3</text><text class="g" x="410" y="102">y</text>
+  <text class="c" x="337" y="190" text-anchor="middle">Summer (inverting)</text>
+  <text class="f" x="337" y="210" text-anchor="middle">y = −(x1 + x2 + 10·x3)</text>
+
+  <!-- 3 integrator -->
+  <path class="w" d="M470 92 H508 M470 128 H508"/>
+  <rect class="s" x="508" y="68" width="16" height="84"/>
+  <path class="s" d="M524 68 L524 152 L602 110 Z"/>
+  <text class="g" x="529" y="96">1</text><text class="g" x="529" y="132">10</text>
+  <path class="w" d="M556 38 V85"/>
+  <text class="g" x="562" y="44">IC</text>
+  <path class="o" d="M602 110 H652"/>
+  <text class="g" x="474" y="86">x1</text><text class="g" x="474" y="122">x2</text><text class="g" x="638" y="102">y</text>
+  <text class="c" x="562" y="190" text-anchor="middle">Integrator (inverting)</text>
+  <text class="f" x="562" y="210" text-anchor="middle">y = −(IC + ∫(x1 + 10·x2) dt)</text>
+
+  <!-- 4 multiplier -->
+  <path class="w" d="M700 92 H738 M700 128 H738"/>
+  <rect class="s" x="738" y="75" width="74" height="70"/>
+  <text class="t" x="775" y="124" text-anchor="middle" font-size="40">×</text>
+  <path class="o" d="M812 110 H862"/>
+  <text class="g" x="704" y="86">x1</text><text class="g" x="704" y="122">x2</text><text class="g" x="848" y="102">y</text>
+  <text class="c" x="787" y="190" text-anchor="middle">Multiplier</text>
+  <text class="f" x="787" y="210" text-anchor="middle">y = x1·x2  (±1 × ±1)</text>
+
+  <!-- 5 function generator -->
+  <path class="w" d="M40 330 H72"/>
+  <rect class="s" x="72" y="292" width="80" height="76"/>
+  <path class="w" d="M80 350 C 95 350, 100 305, 112 305 S 130 350, 144 318" stroke-width="1.4"/>
+  <text class="g" x="112" y="364" text-anchor="middle">f(x)</text>
+  <path class="o" d="M152 330 H198"/>
+  <text class="g" x="44" y="322">x</text><text class="g" x="184" y="322">y</text>
+  <text class="c" x="112" y="410" text-anchor="middle">Function generator</text>
+  <text class="f" x="112" y="430" text-anchor="middle">y = f(x), from a table</text>
+
+  <!-- 6 comparator with switch -->
+  <path class="w" d="M250 306 H296 M250 354 H296"/>
+  <rect class="s" x="296" y="286" width="84" height="88"/>
+  <circle cx="306" cy="306" r="3" fill="#23476b"/><circle cx="306" cy="354" r="3" fill="#23476b"/>
+  <circle cx="366" cy="330" r="3" fill="#23476b"/>
+  <path class="w" d="M366 330 L309 309"/>
+  <path class="w" d="M366 330 H380"/>
+  <path class="o" d="M380 330 H428"/>
+  <path class="w" d="M338 400 V374"/><text class="g" x="344" y="398">c</text>
+  <text class="g" x="254" y="300">a</text><text class="g" x="254" y="348">b</text><text class="g" x="414" y="322">y</text>
+  <text class="c" x="337" y="425" text-anchor="middle">Comparator + switch</text>
+  <text class="f" x="337" y="445" text-anchor="middle">y = a if c ≥ 0, else b</text>
+
+  <!-- 7 sources and jacks -->
+  <circle class="s" cx="490" cy="300" r="13"/><text class="t" x="490" y="305" text-anchor="middle" font-size="12">+1</text>
+  <path class="o" d="M503 300 H540"/>
+  <circle class="s" cx="490" cy="350" r="13"/><text class="t" x="490" y="355" text-anchor="middle" font-size="12">−1</text>
+  <path class="o" d="M503 350 H540"/>
+  <circle class="s" cx="600" cy="300" r="11"/><circle cx="600" cy="300" r="3.5" fill="#23476b"/>
+  <path class="o" d="M611 300 H650"/><text class="g" x="588" y="280">A0 in</text>
+  <path class="o" d="M560 350 H586"/>
+  <circle class="s" cx="600" cy="350" r="11"/><circle cx="600" cy="350" r="3.5" fill="#23476b"/>
+  <text class="g" x="584" y="378">DAC 1</text>
+  <text class="c" x="562" y="410" text-anchor="middle">Reference and jacks</text>
+  <text class="f" x="562" y="430" text-anchor="middle">±1 unit · XADC in · DAC out</text>
+
+  <!-- 8 overload lamp and run modes -->
+  <path class="s" d="M712 282 L712 338 L766 310 Z"/>
+  <circle cx="752" cy="292" r="6" fill="#E24B4A" stroke="#a32d2d"/>
+  <path class="w" d="M694 310 H712 M766 310 H790"/>
+  <text class="g" x="800" y="296">overload:</text><text class="g" x="800" y="312">|y| &gt; 1</text>
+  <g font-size="12" text-anchor="middle">
+    <rect x="700" y="352" width="38" height="22" rx="4" fill="#23476b"/><text x="719" y="367" fill="#fff">IC</text>
+    <rect x="744" y="352" width="38" height="22" rx="4" class="s"/><text x="763" y="367" class="t">OP</text>
+    <rect x="788" y="352" width="44" height="22" rx="4" class="s"/><text x="810" y="367" class="t">HOLD</text>
+    <rect x="838" y="352" width="40" height="22" rx="4" class="s"/><text x="858" y="367" class="t">REP</text>
+  </g>
+  <text class="c" x="787" y="410" text-anchor="middle">Overload lamp, run modes</text>
+  <text class="f" x="787" y="430" text-anchor="middle">IC · OP · HOLD · repetitive</text>
+</svg>

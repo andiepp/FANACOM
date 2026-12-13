@@ -1,0 +1,17 @@
+# .NET
+bin/
+obj/
+.vs/
+*.user
+TestResults/
+
+# Vivado: builds, simulator files, generated test vectors (tools/RtlVectors makes them)
+fpga/syn/build/
+fpga/sim/build/
+fpga/sim/vectors/
+.Xil/
+*.jou
+*.log
+*.str
+*.pb
+*.wdb
