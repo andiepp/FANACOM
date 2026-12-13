@@ -392,7 +392,8 @@ static class MachineCheck
     private static CaptureModel ModelRun(PanelDocument doc, Table t)
     {
         long ic = (long)Math.Round(doc.Run.IcSeconds * t.Formats.FrameRate), op = (long)Math.Round(doc.Run.OpSeconds * t.Formats.FrameRate);
-        long dec = Math.Max(1, (op + 1999) / 2000);
+        int points = Math.Min(2000, profile.CaptureSamples);           // as the Board machine spaces a sweep
+        long dec = Math.Max(1, (op + points - 1) / points);
         var cap = new CaptureModel { Decimation = dec, Length = (int)Math.Min(profile.CaptureSamples, (op - 1) / dec + 1) };
         for (int c = 0; c < 4; c++)
             cap.Slots[c] = doc.Scope.Channels[c] is { } n && t.HasSlot(n) ? t.SlotOf(n) : 0;
@@ -510,6 +511,9 @@ static class MachineCheck
         var s = WaitFor(b, x => x.RunMode == RunMode.Repetitive && x.Finished.Count >= 2, 5);
         Check(s is not null && s.Finished.Count >= 2, $"{ex.Title}, REP: {s?.Finished.Count ?? 0} sweeps in 5 s, trigger {s?.Trigger}, fault {b.Fault ?? "none"}");
         CompareRun(s?.Finished[0], doc, "REP sweep = the model's run");
+        if (s?.Finished[0] is { } full)
+            Check(full.Count * full.Dt >= 0.98 * doc.Run.OpSeconds, string.Create(CultureInfo.InvariantCulture,
+                $"the sweep spans the run: {full.Count} samples every {full.Dt * 1e6:0} µs = {full.Count * full.Dt * 1e3:0.0} ms of {doc.Run.OpSeconds * 1e3:0} ms"));
         if (s is not null)
         {
             double rate = FrameRate(b), want = s.Table.Formats.FrameRate;

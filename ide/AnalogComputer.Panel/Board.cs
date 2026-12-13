@@ -355,7 +355,9 @@ public sealed class Board : IMachine
     private void Arm(int mode)
     {
         long sweepFrames = Math.Max(2, (long)Math.Round(SweepLength * Rate));
-        capDecimation = Math.Max(1, (sweepFrames + SweepPoints - 1) / SweepPoints);
+        // at most as many points as the board captures (the MAX1000 keeps 1,024): the sweep then fills the screen
+        int points = Math.Min(SweepPoints, profile.CaptureSamples);
+        capDecimation = Math.Max(1, (sweepFrames + points - 1) / points);
         // samples at the sweep's frames 1, 1 + decimation, ... up to its last frame (not into the next run)
         capLength = (int)Math.Min(profile.CaptureSamples, (sweepFrames - 1) / capDecimation + 1);
         capTimeout = mode == CaptureModel.OnRisingA ? sweepFrames : 0;     // as the scope's AUTO trigger
