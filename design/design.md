@@ -771,6 +771,41 @@ tests (`RackTests`: every example's compact rack, names, places, moving,
 removing, the file, a new patch) and the IDE self-test (placing from the
 library, plugging, moving by the plate, removing in use, undo of all, a new
 patch) pass.
+### 6.10 Named potentiometer parameters (D11, after release 1.0)
+
+A potentiometer sets a coefficient a between 0 and 1. In a problem it usually
+stands for a physical parameter: the spring's stiffness, the damping, an
+initial height. D11 lets the user say so.
+
+- **Parameter.** A potentiometer may carry a name (the label it already had,
+  such as "k spring"), a unit (N/m) and a range: a maximum and optionally a
+  minimum, in the parameter's own units.
+- **Full scale.** With a range, the dial's travel 0 … 1 covers 0 … maximum:
+  a = value / maximum. The minimum only limits the dial, the wheel and typed
+  values (a ≥ minimum / maximum); it does not shift the scale, so a = 0 stays
+  value 0 and the patch's scaling is not touched. 0 ≤ minimum < maximum.
+- **Nothing changes below the IDE.** The engine, the board and SIM see only a,
+  as before; a patch with parameters runs bit-exact as one without.
+- **Where the value shows.** With a range, the parameter's value replaces a
+  wherever the user reads or sets the potentiometer:
+  - the symbol in the patch editor (the value in the circle, name and unit
+    below), double click types a value in the parameter's units;
+  - the rack's ten-turn dial: the counter shows the value, the plate the
+    name;
+  - the voltmeter, when it is on the potentiometer: the value, with name and
+    unit in its caption (the output voltage stays in the tooltip);
+  - the tooltip: output, a, and "name = value unit (minimum … maximum)";
+  - the equations: a section "Parameters" lists every named potentiometer
+    with its value and how it maps to a.
+- **Editing.** The element's menu (patch editor and rack) has
+  **Parameter…**: a dialog with name, unit, minimum and maximum. An empty
+  maximum means no range: the potentiometer shows a again. Setting a range
+  keeps a, so the value shown is a × maximum; a below the new minimum is
+  raised to it.
+- **File.** `unit`, `minimum` and `maximum` beside `label` in the element;
+  checked on load (maximum > 0, 0 ≤ minimum < maximum).
+- **Example.** The damped mass-spring system names its parameters: k spring
+  0 … 100 N/m, d damping 0 … 10 N·s/m, x(0) 0 … 1 m (m = 1 kg).
 ## 7. Verification
 
 - **C# engine:** unit tests per element (limits, overload, ordering, modes);
@@ -826,7 +861,7 @@ Each phase is confirmed by the user before the next starts.
 | D8 | Frame for patches that do not fit 1 µs (4.8) | refuse them; 2 µs for all patches; per patch: 1 µs when the clock estimate fits, else 2 µs | **decided 2026-12-13:** per patch, chosen by the IDE from the clock estimate and shown in the status bar |
 | D9 | A second, low-cost board | none; the MAX1000 (Intel MAX 10 10M08) | **decided by the user 2026-12-13: the MAX1000 as a low-cost entry board**: a smaller machine (about 8 integrators, 16 summers, 2 generators, 2 function tables, one MAC lane, 2 or 5 µs frame), the same number formats (SIM stays bit-exact for it), the same serial protocol done in logic, the IDE following the board's profile; a fit study in Quartus first, its place in the phases still open |
 | D10 | Configurable rack and board support | the rack as now (every module of the machine in a fixed place); an empty 19-inch-style rack filled from a module library | **decided by the user 2026-12-13:** an empty rack filled from a library of modules (single elements and blocks such as 4 potentiometers), a fixed section for the scope's channels and the board's own periphery; **the rack's arrangement is saved with each patch** (a new patch starts from the last rack); a board support package per board (identified by its hello) brings its periphery as rack modules and palette elements (Arty Z7: SW0/SW1, BTN0..3, LD4/LD5, the analog inputs, outputs and comparator pins); placing a symbol the rack has no module for adds one; after phase 6, together with D9's board profile |
-| D11 | Named potentiometer parameters | a potentiometer is a coefficient 0..1 | **asked by the user 2026-12-13:** a potentiometer may carry a parameter name and optionally a range in the parameter's own units (and a unit); the dial, the editor and the voltmeter show the parameter's value. **Mapping decided 2026-12-13: full scale**: coefficient = value / maximum, the dial's travel 0..1 covers 0..maximum, the minimum only limits the dial and typed values; nothing changes in the engine (SIM stays bit-exact) |
+| D11 | Named potentiometer parameters | a potentiometer is a coefficient 0..1 | **asked by the user 2026-12-13:** a potentiometer may carry a parameter name and optionally a range in the parameter's own units (and a unit); the dial, the editor and the voltmeter show the parameter's value. **Mapping decided 2026-12-13: full scale**: coefficient = value / maximum, the dial's travel 0..1 covers 0..maximum, the minimum only limits the dial and typed values; nothing changes in the engine (SIM stays bit-exact). **Built 2026-12-13** (IDE 1.1.0, section 6.10) |
 
 ## 11. References
 

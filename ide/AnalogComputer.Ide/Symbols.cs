@@ -230,7 +230,10 @@ public sealed class SymbolPainter(PanelPalette palette, double pixelsPerDip)
                 break;
             case ElementKind.Potentiometer:
                 dc.DrawEllipse(palette.Fill, pen, new Point(30, 20), 19, 19);
-                T(e.Setting.ToString("0.000", CultureInfo.InvariantCulture), 11, palette.Ink, new Point(30, 13), 0.5, isMono: true);
+                {
+                    string dial = Parameter.Counter(e);
+                    T(dial, dial.Length > 5 ? 9.5 : 11, palette.Ink, new Point(30, 13), 0.5, isMono: true);
+                }
                 break;
             case ElementKind.Multiplier:
                 dc.DrawRectangle(palette.Fill, pen, new Rect(14, 4, 42, 48));
@@ -332,7 +335,7 @@ public sealed class SymbolPainter(PanelPalette palette, double pixelsPerDip)
         var b = SymbolShape.Bounds(e);
         DrawText(dc, e.Name, 11, selected ? palette.Selection : palette.Ink, new Point(b.X + 2, b.Y - 15), isBold: true);
         if (e.Kind == ElementKind.Potentiometer && !string.IsNullOrWhiteSpace(e.Label))
-            DrawText(dc, e.Label!, 10.5, palette.Faint, new Point(b.X + b.Width / 2, b.Bottom), 0.5);
+            DrawText(dc, e.Label! + (Parameter.HasRange(e) && !string.IsNullOrWhiteSpace(e.Unit) ? $" [{e.Unit}]" : ""), 10.5, palette.Faint, new Point(b.X + b.Width / 2, b.Bottom), 0.5);
     }
 
     /// <summary>A frequency the way a generator's dial shows it.</summary>

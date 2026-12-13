@@ -470,6 +470,18 @@ public sealed class NixieDisplay : FrameworkElement
     public static string Format(double? v) =>
         v is { } x ? Math.Clamp(x, -9.9999, 9.9999).ToString("+0.0000;−0.0000;+0.0000", CultureInfo.InvariantCulture) : "------";
 
+    /// <summary>A named parameter's value on the voltmeter (design 6.10): five digits, the point where it falls ("+39.478", "+100.00").</summary>
+    public static string FormatValue(double v)
+    {
+        double x = Math.Clamp(v, -99999, 99999);
+        int digits = x == 0 ? 1 : Math.Max(1, (int)Math.Floor(Math.Log10(Math.Abs(x))) + 1);
+        int decimals = Math.Clamp(5 - digits, 0, 4);
+        string s = Math.Abs(x).ToString(decimals == 0 ? "0" : "0." + new string('0', decimals), CultureInfo.InvariantCulture);
+        if (s.Replace(".", "").Length > 5 && decimals > 0)      // rounding carried a digit: 9.99996 → 10.000
+            s = Math.Abs(x).ToString("0." + new string('0', decimals - 1), CultureInfo.InvariantCulture);
+        return (x < 0 ? "−" : "+") + s;
+    }
+
     protected override Size MeasureOverride(Size availableSize) => new(Tubes * (TubeWidth + 3) + 9, TubeHeight + 12);
 
     protected override void OnRender(DrawingContext dc) =>

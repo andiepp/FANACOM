@@ -128,7 +128,7 @@ S32, and so on). **F2** shows help for the selected element.
 |---|---|---|
 | Integrator (I) | 16 | y = −(IC + k0·∫ Σ wᵢ·xᵢ dt). Four inputs and an IC jack on top. Time scale k0 = 1, 10, 100, 1000. |
 | Summer / inverter (S) | 32 | y = −Σ wᵢ·xᵢ. Four inputs. |
-| Potentiometer (P) | 64 | y = a·x, 0 ≤ a ≤ 1. It can carry a name, such as *k spring*. |
+| Potentiometer (P) | 64 | y = a·x, 0 ≤ a ≤ 1. It can stand for a named parameter, such as *k spring* in N/m (section 5.4). |
 | Multiplier (M) | 8 | y = x1·x2, not inverting. 0.5 × 0.5 = 0.25. |
 | Function generator (F) | 4 | y = f(x) for x from −1 to +1, from a table of 1025 points with linear interpolation. Functions: sin(πx), cos(πx), x², \|x\|, √\|x\|, x³, tanh(3x), dead zone ±0.2, limiter ±0.5, diode (x > 0), exp(x)/e. |
 | Comparator (C) | 4 | y = a if c ≥ 0, else b. The control c is the weighted sum of the bottom jacks. For limits, bounces and switching between equations. |
@@ -165,7 +165,7 @@ An open input jack is 0.
 
 | What | How |
 |---|---|
-| Potentiometer | Mouse wheel ±0.01, Shift + wheel ±0.001, double click to type the value. Right click → Name. |
+| Potentiometer | Mouse wheel ±0.01, Shift + wheel ±0.001 (of full scale), double click to type the value. Right click → Parameter. |
 | Input weight | Right click on the cord or the input jack → Weight 1 or Weight 10. |
 | Integrator time scale | Right click → Time scale k0. |
 | Function | Right click on a function generator → Function. |
@@ -181,6 +181,31 @@ The scope has four channels, A (yellow), B (blue), C (pink) and D (green).
 Select an element and press **1** to **4**, or right click → Scope channel.
 The cord takes the channel's colour.
 
+### 5.4 Named parameters
+
+A potentiometer usually stands for something in the problem: the stiffness
+of a spring, a damping, a starting height. Right click on it → **Parameter…**
+gives it:
+
+- a **name**, such as *k spring*, shown below the symbol and on the rack;
+- a **unit**, such as N/m;
+- a **maximum**, and optionally a **minimum**, in the parameter's units.
+
+With a maximum, the potentiometer works at **full scale**: its dial covers
+0 … maximum, and the setting is a = value / maximum. A spring of 39.48 N/m on
+a potentiometer with maximum 100 N/m sets a = 0.3948. The minimum only stops
+the dial (and typed values) from going lower; it does not shift the scale.
+
+From then on the potentiometer shows its value in its own units: in the
+symbol, on the rack's dial, on the voltmeter when it is on the potentiometer,
+and in the tooltip, which also gives a and the range. Double click types a
+value in the parameter's units; one outside the range is kept at its end.
+The equations list every named parameter with its value and its setting.
+
+Leave the maximum empty to take the range away: the potentiometer shows a
+again. The machine itself only ever sees a, so a patch runs exactly the same
+with or without parameters.
+
 ## 6. The front panel
 
 The front panel above both views holds:
@@ -194,7 +219,8 @@ The front panel above both views holds:
 - **SWEEP:** the sweep length: a fixed time, or "= OP" (the default) for one
   sweep per run.
 - **DVM:** a six-digit nixie voltmeter. It shows whatever the mouse points at,
-  otherwise the selected element.
+  otherwise the selected element. On a potentiometer with a named parameter
+  it shows the parameter's value, its name and unit above the tubes.
 - **VIEW:** PATCH (F9) and RACK (F10).
 
 ### 6.1 The scope
@@ -298,6 +324,7 @@ New** starts from the rack of the patch that was open, with nothing in use.
   input to move it, or double click it to pull it.
 - **Weight:** click the tag beside a weighted input: 1 or 10.
 - **Potentiometers:** ten-turn dials with counters; the mouse wheel turns them.
+  A named parameter's counter shows its value (section 5.4).
 - **References:** click the switch for +1 or −1.
 - **Voltmeter:** click a module's name to put it on the voltmeter.
 - **Right click** on an element in use gives the same menu as in the patch
@@ -395,15 +422,15 @@ in IC with nothing loaded.
 
 Patches are saved as readable text files (`.acpatch`, JSON) with **File →
 Save** and opened with **File → Open**. A patch file holds the elements,
-cords and their routes, potentiometer settings, names, scope channels, run
-times and mode, and the notes.
+cords and their routes, potentiometer settings and parameters, the rack,
+scope channels, run times and mode, and the notes.
 
 The **Examples** menu has:
 
 | Example | Shows |
 |---|---|
 | Harmonic oscillator | Two integrators in a loop; section 7.1. |
-| Damped mass-spring system | A damper potentiometer to turn while it runs. |
+| Damped mass-spring system | Named parameters (k in N/m, d in N·s/m); a damper to turn while it runs. |
 | Pendulum | Large swings with sin from a function generator. |
 | Van der Pol oscillator | A limit cycle, with a multiplier. |
 | Duffing oscillator | A forced, chaotic oscillator with a signal generator. |

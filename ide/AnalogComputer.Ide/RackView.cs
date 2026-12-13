@@ -685,7 +685,9 @@ public sealed class RackView : FrameworkElement
                 Retro.Knob(dc, RackLayout.DialOf(slot), 12, a * 3600 % 360);
                 var win = new Rect(b.X + 3, b.Y + 51, b.Width - 6, 16);
                 Retro.Recess(dc, win, Retro.C("#101214"), 2);
-                Center(el is null ? "-----" : a.ToString("0.000", CultureInfo.InvariantCulture), 11, Retro.C("#F3F0E6"), win.Y + 1.5, Retro.Mono);
+                // a named parameter's counter shows its value (design 6.10)
+                string counter = el is null ? "-----" : Parameter.Counter(el);
+                Center(counter, counter.Length > 5 ? 9.5 : 11, Retro.C("#F3F0E6"), win.Y + (counter.Length > 5 ? 2.5 : 1.5), Retro.Mono);
                 if (el?.Label is { } label && !string.IsNullOrWhiteSpace(label))
                     Center(label.Length > 8 ? label[..8] : label, 9, Retro.Alpha(Cream, 0.75), b.Y + 67);
                 break;

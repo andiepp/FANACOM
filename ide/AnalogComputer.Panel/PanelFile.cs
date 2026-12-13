@@ -47,6 +47,9 @@ public static class PanelFile
         public double? Frequency { get; set; }
         public int? Rotation { get; set; }
         public string? Label { get; set; }
+        public string? Unit { get; set; }
+        public double? Minimum { get; set; }
+        public double? Maximum { get; set; }
     }
 
     public static string Serialize(PanelDocument doc)
@@ -68,6 +71,9 @@ public static class PanelFile
                 Frequency = e.Kind == ElementKind.Generator ? e.Frequency : null,
                 Rotation = e.Rotation != 0 ? e.Rotation : null,
                 Label = string.IsNullOrWhiteSpace(e.Label) ? null : e.Label,
+                Unit = Parameter.HasRange(e) ? e.Unit : null,
+                Minimum = Parameter.HasRange(e) ? e.Minimum : null,
+                Maximum = Parameter.HasRange(e) ? e.Maximum : null,
             })],
             Wires = doc.Wires,
             Scope = doc.Scope,
@@ -114,6 +120,15 @@ public static class PanelFile
                 Rotation = ((e.Rotation ?? 0) % 360 + 360) % 360 / 90 * 90,
                 Label = e.Label,
             });
+            if (e.Maximum is not null || e.Minimum is not null)
+            {
+                if (e.Kind != ElementKind.Potentiometer)
+                    throw new PatchException($"{e.Name}: only a potentiometer has a range");
+                if (Parameter.Check(e.Minimum, e.Maximum) is { } problem)
+                    throw new PatchException($"{e.Name}: {problem}");
+                var pot = doc.Elements[^1];
+                Parameter.Set(pot, e.Label, e.Unit, e.Minimum, e.Maximum);
+            }
         }
         foreach (var w in c.Wires)
         {

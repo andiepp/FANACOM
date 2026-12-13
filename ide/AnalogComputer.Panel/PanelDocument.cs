@@ -78,6 +78,11 @@ public sealed class PanelElement
     /// <summary>A name the user gives a potentiometer (k spring, d damping), shown beside it.</summary>
     public string? Label { get; set; }
 
+    /// <summary>A potentiometer as a parameter (design 6.10): its unit, and its range at full scale (a = value / maximum).</summary>
+    public string? Unit { get; set; }
+    public double? Minimum { get; set; }
+    public double? Maximum { get; set; }
+
     public ElementType Type => ElementType.Of(Kind);
 
     public int Number => int.Parse(Name.AsSpan(Type.Prefix.Length));

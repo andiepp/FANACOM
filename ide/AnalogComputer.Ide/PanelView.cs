@@ -301,8 +301,8 @@ public sealed class PanelView : FrameworkElement
             : $"{name}";
         if (e.Kind == ElementKind.Potentiometer)
             text += $"   a = {e.Setting.ToString("0.000000", CultureInfo.InvariantCulture)}";
-        if (e.Kind == ElementKind.Potentiometer && !string.IsNullOrWhiteSpace(e.Label))
-            text += $"   ({e.Label})";
+        if (Parameter.Describe(e) is { } parameter)
+            text += $"   ({parameter})";
         if (e.Kind == ElementKind.Generator)
             text += $"   {e.Waveform.ToString().ToLowerInvariant()} {SymbolPainter.Hz(e.Frequency)}";
         var t = painter.Text(text, 11.5, palette.TipInk, isMono: true);
@@ -809,7 +809,7 @@ public sealed class PanelView : FrameworkElement
         if (el.Kind is not (ElementKind.Potentiometer or ElementKind.Input))
             return false;
         double step = fine ? 0.001 : 0.01;
-        double min = el.Kind == ElementKind.Input ? -1 : 0;
+        double min = el.Kind == ElementKind.Input ? -1 : Parameter.LowestSetting(el);
         double value = Math.Clamp(Math.Round(el.Setting + direction * step, 6), min, 1);
         if (value != el.Setting)
         {
@@ -1040,9 +1040,10 @@ public sealed class PanelView : FrameworkElement
                 menu.Items.Add(f);
                 break;
             }
-            case ElementKind.Potentiometer when !rack:
-                menu.Items.Add(Item("Set _value…", () => Edit(el)));
-                menu.Items.Add(Item("_Name…", () => Edit(el, label: true)));
+            case ElementKind.Potentiometer:
+                if (!rack)
+                    menu.Items.Add(Item("Set _value…", () => Edit(el)));
+                menu.Items.Add(Item("_Parameter…", () => AskParameter(el)));
                 break;
             case ElementKind.Reference:
                 menu.Items.Add(Item("+1", () => Change(() => el.Setting = 1), el.Setting > 0));
@@ -1121,6 +1122,33 @@ public sealed class PanelView : FrameworkElement
 
     // ---- editing values in place ----------------------------------------------------------------
 
+    /// <summary>Potentiometer → Parameter…: name, unit and range in a dialog (design 6.10).</summary>
+    public void AskParameter(PanelElement el)
+    {
+        var dlg = new ParameterDialog(el) { Owner = Window.GetWindow(this) };
+        if (dlg.ShowDialog() == true)
+            SetParameter(el, dlg.ParameterName, dlg.ParameterUnit, dlg.ParameterMinimum, dlg.ParameterMaximum);
+    }
+
+    /// <summary>Gives a potentiometer a name, unit and range, one undo step (the dialog, the self-test).</summary>
+    public void SetParameter(PanelElement el, string? name, string? unit, double? minimum, double? maximum)
+    {
+        Change(() => Parameter.Set(el, name, unit, minimum, maximum));
+        Message?.Invoke(Parameter.HasRange(el) ? $"{el.Name}: {Parameter.Describe(el)}, a = value / {Parameter.Number(el.Maximum!.Value)}"
+            : $"{el.Name}: no range, the dial shows a");
+    }
+
+    /// <summary>Sets a potentiometer from a value in its parameter's units (a without a range), one undo step.</summary>
+    public void SetValue(PanelElement el, double value)
+    {
+        var (setting, clamped) = Parameter.SettingFor(el, value);
+        if (clamped)
+            Message?.Invoke(Parameter.HasRange(el)
+                ? $"{el.Label ?? el.Name} goes from {Parameter.RangeText(el)}"
+                : "a potentiometer goes from 0 to 1; use weight 10 or an inverter");
+        Change(() => el.Setting = setting);
+    }
+
     public void Edit(PanelElement el, bool label = false, bool amplitude = false)
     {
         if (el.Kind == ElementKind.Reference)
@@ -1135,8 +1163,10 @@ public sealed class PanelView : FrameworkElement
         {
             Text = label ? el.Label ?? ""
                 : frequency ? el.Frequency.ToString("0.######", CultureInfo.InvariantCulture)
+                : Parameter.HasRange(el) ? Parameter.Number(Parameter.Value(el))
                 : el.Setting.ToString("0.######", CultureInfo.InvariantCulture),
-            ToolTip = frequency ? "frequency in Hz (k for kHz)" : amplitude ? "amplitude 0 … 1" : null,
+            ToolTip = frequency ? "frequency in Hz (k for kHz)" : amplitude ? "amplitude 0 … 1"
+                : Parameter.HasRange(el) ? $"{el.Label ?? el.Name} in {(string.IsNullOrWhiteSpace(el.Unit) ? "its units" : el.Unit)}, {Parameter.RangeText(el)}" : null,
             Width = label ? 120 : 76,
             FontFamily = new FontFamily("Consolas"),
             FontSize = 12,
@@ -1161,6 +1191,8 @@ public sealed class PanelView : FrameworkElement
             string text = box.Text.Trim().Replace(',', '.');
             if (frequency)
                 SetFrequency(el, box.Text);
+            else if (el.Kind == ElementKind.Potentiometer && double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double pv))
+                SetValue(el, pv);
             else if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double v))
             {
                 double min = el.Kind == ElementKind.Input ? -1 : 0;

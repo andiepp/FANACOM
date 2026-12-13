@@ -576,8 +576,17 @@ public partial class MainWindow : Window
         string? probe = hoverName ?? addressName;
         if (probe is not null && doc.Find(probe) is null)
             probe = addressName = null;
-        DvmCaption.Text = probe is null ? "DVM" : $"DVM · {probe}";
-        Dvm.Text = NixieDisplay.Format(probe is null ? null : Panel.ValueOf(probe));
+        // a named parameter shows its value in its own units (design 6.10)
+        if (probe is not null && doc[probe] is { } pe && Parameter.HasRange(pe))
+        {
+            DvmCaption.Text = $"DVM · {probe} {pe.Label}{(string.IsNullOrWhiteSpace(pe.Unit) ? "" : $" [{pe.Unit}]")}";
+            Dvm.Text = NixieDisplay.FormatValue(Parameter.Value(pe));
+        }
+        else
+        {
+            DvmCaption.Text = probe is null ? "DVM" : $"DVM · {probe}";
+            Dvm.Text = NixieDisplay.Format(probe is null ? null : Panel.ValueOf(probe));
+        }
         if (s is null)
             return;
         OverloadLamp.IsLit = s.Overload.Any(o => o);
@@ -976,7 +985,9 @@ public partial class MainWindow : Window
             ElementKind.Potentiometer =>
                 "y = a·x, 0 ≤ a ≤ 1\n\nCoefficient potentiometer. Mouse wheel ±0.01, Shift + wheel ±0.001, double click to type. " +
                 "On the machine it costs nothing: its setting is folded into the coefficient of the input it feeds. " +
-                "Larger coefficients come from weight 10, negative ones from an inverter.",
+                "Larger coefficients come from weight 10, negative ones from an inverter.\n\n" +
+                "Right click → Parameter… gives it a name, a unit and a range: at full scale its dial then covers 0 … maximum " +
+                "(a = value / maximum) and shows the value in the parameter's units.",
             ElementKind.Multiplier =>
                 "y = x1·x2\n\nFour-quadrant multiplier, not inverting. Machine units: 0.5 × 0.5 = 0.25. Scale products so they stay within ±1.",
             ElementKind.Function =>
@@ -1039,7 +1050,7 @@ public partial class MainWindow : Window
             "A jack takes one cord; drag a cord out of its jack to move it, or drop it anywhere to pull it. An open jack is 0.\n\n" +
             "Cord paths: drag any segment of a cord sideways to move it; the corners follow. Right click on the cord → Automatic route undoes it.\n\n" +
             "Rotate: R turns the selected symbol 90° clockwise, Shift+R counter-clockwise (also in its right-click menu).\n\n" +
-            "Potentiometers: mouse wheel ±0.01, Shift + wheel ±0.001, double click to type the value. Right click: name.\n\n" +
+            "Potentiometers: mouse wheel ±0.01, Shift + wheel ±0.001, double click to type the value. Right click → Parameter: name, unit and range (full scale).\n\n" +
             "Right click on a cord or an input jack: weight 1 or 10. Right click on an integrator: time scale k0.\n\n" +
             "Scope: right click → Scope channel, or select an element and press 1 to 4. Hover over a cord or an output for its value.\n\n" +
             "Run: F8 IC, F5 OP, F7 HOLD, F6 REP. The machine runs while you patch; every change is live. " +
@@ -1340,10 +1351,41 @@ public partial class MainWindow : Window
             Check(Rack.Cables.Count == doc.Wires.Count + scopeCables && Rack.Layout.Rows.Count == 2, "rack: cables after undo");
             // a new patch keeps the rack, with nothing in use
             var types = doc.Rack.Modules.Select(m => m.Type).ToList();
+            DiscardChanges();     // no question about saving the test's patch
             New_Click(this, new RoutedEventArgs());
             Check(doc.Elements.Count == 0 && doc.Rack!.Modules.Select(m => m.Type).SequenceEqual(types), "rack: a new patch starts from the last rack");
         }
         SetView(rack: false);
+        // named potentiometer parameters (design 6.10)
+        Load(ExampleLibrary.DampedMassSpring(), null, start: true);
+        {
+            var k = doc["P1"];
+            int before = undo.Count;
+            Check(Parameter.HasRange(k) && Parameter.Counter(k) == "39.48", $"parameter: k on the dial ({Parameter.Counter(k)})");
+            Check(EquationsBox.Text.Contains("Parameters", StringComparison.Ordinal) && EquationsBox.Text.Contains("39.48 N/m", StringComparison.Ordinal), "parameter: in the equations");
+            addressName = "P1";
+            hoverName = null;
+            Refresh();
+            Check(Dvm.Text == "+39.478" && DvmCaption.Text.Contains("k spring", StringComparison.Ordinal), $"parameter: on the voltmeter ({Dvm.Text}, {DvmCaption.Text})");
+            Panel.SetValue(k, 50);
+            Check(k.Setting == 0.5, $"parameter: typed 50 N/m gives a = {k.Setting}");
+            Panel.SetValue(k, 150);
+            Check(k.Setting == 1, "parameter: kept at its maximum");
+            Panel.SetParameter(k, "k spring", "N/m", 20, 100);
+            Panel.SetValue(k, 20);
+            Panel.Turn(k, -1, fine: false);
+            Check(Math.Abs(k.Setting - 0.2) < 1e-9, $"parameter: the wheel stops at the minimum ({k.Setting})");
+            Panel.SetParameter(k, "k spring", null, null, null);
+            Check(!Parameter.HasRange(k) && Parameter.Counter(k) == "0.200", "parameter: range taken away, the dial shows a");
+            Check(undo.Count == before + 5, $"parameter: one undo step each ({undo.Count - before})");
+            for (int i = 0; i < 5; i++)
+                Undo_Click(this, new RoutedEventArgs());
+            k = doc["P1"];
+            Check(Parameter.HasRange(k) && Math.Abs(Parameter.Value(k) - 4 * Math.PI * Math.PI) < 1e-3, "parameter: undone");
+            sim.RunFor(0.01);
+            Check(sim.Error is null, $"parameter patch runs: {sim.Error}");
+            addressName = null;
+        }
         // the machine is finite: the 17th integrator is refused
         Load(new PanelDocument(), null, start: false);
         for (int i = 0; i < 17; i++)

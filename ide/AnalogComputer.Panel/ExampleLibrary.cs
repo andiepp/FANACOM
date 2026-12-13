@@ -49,6 +49,14 @@ public static class ExampleLibrary
                 e.Label = label;
             });
 
+        /// <summary>A potentiometer as a named parameter (design 6.10): its value in its own units, full scale at the maximum.</summary>
+        public string Parameter(string name, double c, double r, string label, double value, double maximum, string? unit = null, double? minimum = null) =>
+            Place(name, ElementKind.Potentiometer, c, r, e =>
+            {
+                Panel.Parameter.Set(e, label, unit, minimum, maximum);
+                e.Setting = Panel.Parameter.SettingFor(e, value).Setting;
+            });
+
         public string Mul(string name, double c, double r) => Place(name, ElementKind.Multiplier, c, r);
 
         public string Fun(string name, double c, double r, string function) =>
@@ -131,15 +139,16 @@ public static class ExampleLibrary
     {
         var b = new Builder("Damped mass-spring system",
             "m·ẍ + d·ẋ + k·x = 0 with ω = √(k/m) = 2π/s and damping ζ = 0.1, x(0) = 0.8.\n" +
-            "I1 gives v = ẋ/10, I2 gives −x, S1 gives x. P1 = ω²/100 is the spring, P2 = 2ζω/10 the damper. " +
-            "Turn P2 while the problem runs: 0 gives the undamped oscillator, 1.26 would be critical damping (not reachable with weight 1).");
+            "I1 gives v = ẋ/10, I2 gives −x, S1 gives x. With m = 1 kg, P1 is the spring k = ω² (a = k / 100 N/m) " +
+            "and P2 the damper d = 2ζω (a = d / 10 N·s/m): named parameters, their values on the dials. " +
+            "Turn P2 while the problem runs: 0 gives the undamped oscillator; critical damping, d = 12.57 N·s/m, is past the dial's end.");
         b.Ref("R1", 0, 0);
-        b.Pot("P3", 1, 0, 0.8, "x(0)");
+        b.Parameter("P3", 1, 0, "x(0)", 0.8, 1, "m");
         b.Int("I1", 2, 1, 10);
         b.Int("I2", 3, 1, 10);
         b.Sum("S1", 4, 1);
-        b.Pot("P1", 3, 2.6, 4 * Math.PI * Math.PI / 100, "k spring");
-        b.Pot("P2", 1, 2, 2 * 0.1 * 2 * Math.PI / 10, "d damping");
+        b.Parameter("P1", 3, 2.6, "k spring", 4 * Math.PI * Math.PI, 100, "N/m");
+        b.Parameter("P2", 1, 2, "d damping", 2 * 0.1 * 2 * Math.PI, 10, "N·s/m");
         b.Cord("R1", "P3", "in").Cord("P3", "I2", "ic")
          .Cord("P1", "I1", "in1").Cord("P2", "I1", "in2").Cord("I1", "P2", "in")
          .Cord("I1", "I2", "in1").Cord("I2", "S1", "in1").Cord("S1", "P1", "in")

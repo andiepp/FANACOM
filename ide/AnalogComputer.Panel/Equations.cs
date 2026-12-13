@@ -148,6 +148,16 @@ public static class Equations
                 lines.Add(new Line(e.Name, Format(Expr(e.Name))));
         }
 
+        // named parameters (design 6.10): the value in its units and how it sets the potentiometer
+        var parameters = Sorted(doc, ElementKind.Potentiometer).Where(e => Parameter.HasRange(e)).ToList();
+        if (parameters.Count > 0)
+        {
+            lines.Add(new Line("Parameters", null));
+            foreach (var e in parameters)
+                lines.Add(new Line(string.IsNullOrWhiteSpace(e.Label) ? e.Name : e.Label!,
+                    $"{Parameter.WithUnit(e)}   {e.Name}: a = {Number(e.Setting)}, full scale {Parameter.Number(e.Maximum!.Value)}"));
+        }
+
         var probed = doc.Scope.Channels.Select((n, ch) => (n, ch)).Where(c => c.n is not null).ToList();
         if (probed.Count > 0)
         {
