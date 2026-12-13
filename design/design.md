@@ -534,7 +534,7 @@ Each phase is confirmed by the user before the next starts.
 
 | # | Question | Options | Recommendation |
 |---|---|---|---|
-| D0 | Name, repository | working title *FPGA Analog Computer*; public or private | **name decided 2026-12-13: FANACOM** (FPGA analog computer); repository public (recommended), to be confirmed |
+| D0 | Name, repository | working title *FPGA Analog Computer*; public or private | **decided 2026-12-13: FANACOM** (FPGA analog computer), public repository github.com/andiepp/FANACOM |
 | D1 | Standalone or hybrid | (a) own bitstream, ARM program and IDE; (b) inside the dual-core Forth firmware | (a) first, with the engine as a self-contained AXI-Lite block, so phase 8 can add it to the Forth firmware |
 | D2 | Element counts, number formats, lanes | section 3.2 and 4.4 | **decided 2026-12-12:** counts as in 3.2; values Q2.30, coefficients Q5.20, states Q2.46; 2 MAC lanes (measured, phase1-report.md) |
 | D3 | DAC for the oscilloscope | Digilent Pmod DA2 (2 × 12 bit) or two Pmod DA3 (16 bit) on the fast Pmods; a dual parallel high-speed DAC module on the shield; R-2R ladder | decide after checking the datasheets (settling time, rate) in phase 5 |
