@@ -886,7 +886,7 @@ public partial class MainWindow : Window
         }
         switch (e.Key)
         {
-            case Key.F1: HowTo_Click(this, e); e.Handled = true; break;
+            case Key.F1: Manual_Click(this, e); e.Handled = true; break;
             case Key.F2: ElementHelp(); e.Handled = true; break;
             case Key.F5: Op_Click(this, e); e.Handled = true; break;
             case Key.F6: Rep_Click(this, e); e.Handled = true; break;
@@ -941,6 +941,37 @@ public partial class MainWindow : Window
         MessageBox.Show(this, text, $"{el.Name}  {el.Type.Title}", MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
+    /// <summary>The manual (F1): Manual.pdf beside the program, else the repository's docs folder (a build from source).</summary>
+    public static string? FindManual()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        if (File.Exists(Path.Combine(dir.FullName, "Manual.pdf")))
+            return Path.Combine(dir.FullName, "Manual.pdf");
+        for (; dir is not null; dir = dir.Parent)
+            if (File.Exists(Path.Combine(dir.FullName, "docs", "Manual.pdf")))
+                return Path.Combine(dir.FullName, "docs", "Manual.pdf");
+        return null;
+    }
+
+    private void Manual_Click(object sender, RoutedEventArgs e)
+    {
+        if (FindManual() is not { } pdf)
+        {
+            MessageBox.Show(this, "The manual (Manual.pdf) is not beside the program. It is in the release archive and in the docs folder of github.com/andiepp/FANACOM.",
+                "Manual", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(pdf) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"The manual could not be opened: {ex.Message}\n\n{pdf}", "Manual", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void ElementHelp_Click(object sender, RoutedEventArgs e) => ElementHelp();
     private void HowTo_Click(object sender, RoutedEventArgs e) =>
         MessageBox.Show(this,
             "Placing: click an element in the palette, then click on the panel. Shift keeps placing; Esc stops. " +
@@ -967,7 +998,7 @@ public partial class MainWindow : Window
             "Board (Machine menu): the FPGA engine on the Arty Z7 over its USB serial port. In manual OP the scope streams sweeps of 50 ms or more " +
             "without a gap; REP and short sweeps come from the capture. Machine → Store this patch on the board: at power-up the board loads it " +
             "and runs it as it runs now (REP, a single run or OP), without a PC.\n\n" +
-            "F2: help on the selected element.",
+            "F2: help on the selected element. F1: the manual.",
             "How to patch", MessageBoxButton.OK, MessageBoxImage.Information);
 
     private void About_Click(object sender, RoutedEventArgs e)
@@ -1245,6 +1276,9 @@ public partial class MainWindow : Window
         Check(doc.Elements.Count == 16, $"integrators placed: {doc.Elements.Count}");
         sim.RunFor(0.01);
         Check(sim.Error is null, $"16 open integrators: {sim.Error}");
+
+        // F1 finds the manual (beside the program in a release, in docs/ in a build from source)
+        Check(FindManual() is { } manual && new FileInfo(manual).Length > 100_000, $"manual: {FindManual()}");
         return fails;
     }
 

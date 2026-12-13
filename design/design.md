@@ -13,6 +13,7 @@ Phase 3 (RTL engine) built 2026-12-13: bit-exact with the model, 200 MHz met
 Phase 4 (board) built 2026-12-13: all examples bit-exact live on the board (section 4.9); confirmed by the user 2026-12-13.
 Phase 5 (outside world) built 2026-12-13: XADC inputs, sigma-delta outputs, comparator pins (section 4.10); confirmed by the user 2026-12-13.
 Phase 6 (streaming, startup patch) built 2026-12-13: 4 Mbaud, the stream, FANACOM and a startup patch in the QSPI flash (section 4.11); confirmed by the user 2026-12-13.
+Phase 7 (manual, help, release) built 2026-12-13: the manual `docs/Manual.md` with pictures rendered by the IDE itself, built into `docs/Manual.pdf` by `tools/Build-Manual.py` (Markdown to HTML, printed by Edge); F1 opens it (beside the program, else in `docs/`), F2 the element help, Help → How to patch the summary; IDE 1.0.0; `tools/Make-Release.ps1` makes the IDE as one self-contained program file (58.6 MB zip) with the manual, the board archive (BOOT.bin for the QSPI flash, fsbl.elf, program_flash.ps1, README.txt) and the manual as a PDF. The unpacked release passes the self-test; its BOOT.bin is the image the board boots from its flash. Booting from a microSD card (JP4 on SD) was tried with the only card at hand, 256 MB: the boot ROM stopped with error 0x200A before the FSBL ran (read over JTAG), and the card could not be reformatted; SD boot is therefore not offered (the user, 2026-12-13), only the QSPI flash.
 Open decisions are listed in section 10. The classic analog-computer symbols
 were chosen by the user on 2026-12-12 (section 3).
 

@@ -17,3 +17,6 @@ fpga/sim/vectors/
 *.wdb
 fpga/board/build/
 NA/
+
+# release archives (tools/Make-Release.ps1)
+release/

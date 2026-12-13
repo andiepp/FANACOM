@@ -1,11 +1,12 @@
 # Writes BOOT.bin into the Arty Z7's 16 MB QSPI flash over JTAG and verifies it (design 4.11).
-#   .\fpga\board\sw\program_flash.ps1 [-Vitis <Vitis 2023.2 bin folder>] [-Image BOOT.bin] [-Fsbl fsbl.elf]
+#   .\program_flash.ps1 [-Vitis <Vitis 2023.2 bin folder>] [-Image BOOT.bin] [-Fsbl fsbl.elf]
 # JP4 on JTAG while it runs (about 2 to 3 minutes); then JP4 on QSPI and switch the board off and on:
 # it boots FANACOM from the flash. The flash keeps a startup patch at 0xF00000, which this leaves alone
 # (the image ends far below it).
 param([string]$Vitis, [string]$Image, [string]$Fsbl)
 $ErrorActionPreference = 'Stop'
-$boot = Join-Path $PSScriptRoot '..\build\boot'
+# BOOT.bin and fsbl.elf beside this script (the release's board archive), else the build folder
+$boot = if (Test-Path (Join-Path $PSScriptRoot 'BOOT.bin')) { $PSScriptRoot } else { Join-Path $PSScriptRoot '..\build\boot' }
 if (-not $Image) { $Image = Join-Path $boot 'BOOT.bin' }
 if (-not $Fsbl) { $Fsbl = Join-Path $boot 'fsbl.elf' }
 foreach ($f in $Image, $Fsbl) {

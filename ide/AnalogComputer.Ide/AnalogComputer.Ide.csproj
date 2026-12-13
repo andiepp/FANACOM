@@ -11,7 +11,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <AssemblyName>FANACOM</AssemblyName>
-    <Version>0.8.0</Version>
+    <Version>1.0.0</Version>
     <Product>FANACOM</Product>
     <Authors>Dr. Andreas Eppinger</Authors>
     <Description>FANACOM, the FPGA analog computer: patch panel with classic symbols, live SIM of the FPGA engine or the board, scope.</Description>
@@ -21,6 +21,8 @@
 
   <ItemGroup>
     <Resource Include="app.ico" />
+    <!-- the manual (F1), built by tools/Build-Manual.py -->
+    <None Include="..\..\docs\Manual.pdf" Link="Manual.pdf" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\..\docs\Manual.pdf')" />
   </ItemGroup>
 
 </Project>
