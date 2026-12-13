@@ -1,14 +1,17 @@
 # FANACOM
 
 **FANACOM** (FPGA analog computer) is a digital analog computer for the
-Digilent Arty Z7-20 (Zynq-7020). It is programmed like the classic machines:
+Digilent Arty Z7-20 (Zynq-7020), with the Trenz Electronic MAX1000 (Intel MAX 10)
+as a low-cost entry board. It is programmed like the classic machines:
 you patch integrators, summers, potentiometers, multipliers, function
 generators and comparators on a panel with the classic symbols, turn the
 potentiometers, and watch the result on a scope, live, while it runs.
 
 The FPGA design never changes. A pipelined engine works through a table of
 elements at a fixed frame of 1 µs (2 µs for very large patches), so a new patch
-or a turned potentiometer is a few register writes, with no FPGA compile.
+or a turned potentiometer is a few register writes, with no FPGA compile. On
+the MAX1000 a serial engine computes a smaller machine (8 integrators, 16
+summers) every 2, 5 or 10 µs, with the same numbers to the bit.
 
 ## Download
 
@@ -20,6 +23,8 @@ The [releases page](https://github.com/andiepp/FANACOM/releases) has:
   hardware.
 - **FANACOM-Board-…zip**: the boot image for the Arty Z7-20's QSPI flash and the
   script that writes it (AMD Vitis 2023.2).
+- **FANACOM-MAX1000-…zip**: the MAX1000's configuration (`.pof` for its flash,
+  `.sof` for a JTAG load) for the Quartus Prime Programmer.
 - **FANACOM-Manual-….pdf**: the manual ([docs/Manual.md](docs/Manual.md)).
 
 ## Status
@@ -36,6 +41,11 @@ All seven phases are done:
 | 6 | Continuous streaming to the IDE's scope (4 Mbaud USB serial); FANACOM boots from the board's flash and runs a stored startup patch without a PC | done |
 | 7 | Manual (F1 in the IDE), help on every element (F2), release 1.0.0 | done |
 
+Since then: a configurable rack (modules from a library), named potentiometer
+parameters with units and ranges, the Arty's switches, buttons and RGB LEDs as
+elements of the patch, and the MAX1000 entry board with its serial engine
+(release 1.3.0).
+
 ## Contents
 
 | Folder | Content |
@@ -48,6 +58,7 @@ All seven phases are done:
 | `fpga/sim` | Testbench and script: replays the model's vectors in the Vivado simulator |
 | `fpga/syn` | Out-of-context build of the engine for timing and resources |
 | `fpga/board` | The Arty Z7-20 design (block design, constraints) and the ARM program with its build and JTAG scripts |
+| `fpga/max1000` | The MAX1000 design: the serial protocol in logic, PLL, ADC, outputs; Quartus build and fit studies |
 | `tools` | Test vectors for the RTL, measurements, `BoardCheck`, which compares the board with the model, and the manual and release builds |
 
 ## Building
@@ -67,6 +78,10 @@ All seven phases are done:
   makes BOOT.bin, `fpga/board/sw/program_flash.ps1` writes it (JP4 on JTAG),
   then JP4 on QSPI and a power cycle. Machine → Store this patch on the board
   keeps a patch in the flash that runs at power-up, without a PC.
+- MAX1000: Quartus Prime Lite 18.1. `quartus_sh -t fpga/max1000/build_max1000.tcl`
+  builds the `.sof` and `.pof`; `fpga/sim/run_sim.ps1 -Serial` checks the serial
+  engine bit-exact and `fpga/sim/run_max1000_sim.ps1` the board's protocol
+  (Vivado simulator). `BoardCheck` runs its checks on either board.
 - Manual and release: `python tools/Build-Manual.py` builds `docs/Manual.pdf`
   (Python package `markdown`, Microsoft Edge); `tools/Make-Release.ps1` makes
   the release archives in `release/`.
