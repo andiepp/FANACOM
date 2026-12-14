@@ -1,6 +1,6 @@
 # FANACOM — the FPGA analog computer
 
-**User manual, version 1.3**
+**User manual, version 1.4**
 
 Dr. Andreas Eppinger
 
@@ -527,9 +527,11 @@ each axis with its scale, for example `AX = a_x / 2 g`. The chip's zero is
 not exact (a few hundredths of a g) and its readings vary by about 5 … 13 mg
 (RMS) at rest; a patch that needs an exact zero subtracts it with a
 potentiometer on a reference, and one that needs a quieter value smooths it
-with an integrator (a first-order lag). In SIM, and with a FANACOM
-configuration older than this one (logic version 1.1), an axis is a value set
-like an input's: the mouse wheel or a double click, −1 … +1.
+with an integrator (a first-order lag). In SIM, and with a MAX1000
+configuration older than release 1.4.0 (logic version 1.1), an axis is a value
+set like an input's: the mouse wheel or a double click, −1 … +1.
+
+![The example "MAX1000: tilt the board" in the rack: the ACCELEROMETER field beside the MAX1000's own](images/tilt-rack.png)
 
 ## 10. Files and examples
 

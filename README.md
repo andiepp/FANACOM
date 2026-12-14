@@ -11,7 +11,8 @@ The FPGA design never changes. A pipelined engine works through a table of
 elements at a fixed frame of 1 µs (2 µs for very large patches), so a new patch
 or a turned potentiometer is a few register writes, with no FPGA compile. On
 the MAX1000 a serial engine computes a smaller machine (8 integrators, 16
-summers) every 2, 5 or 10 µs, with the same numbers to the bit.
+summers) every 2, 5 or 10 µs, with the same numbers to the bit, and the
+board's accelerometer brings its tilt into a patch.
 
 ## Download
 
@@ -43,8 +44,9 @@ All seven phases are done:
 
 Since then: a configurable rack (modules from a library), named potentiometer
 parameters with units and ranges, the Arty's switches, buttons and RGB LEDs as
-elements of the patch, and the MAX1000 entry board with its serial engine
-(release 1.3.0).
+elements of the patch, the MAX1000 entry board with its serial engine
+(release 1.3.0), and the MAX1000's accelerometer as the patch inputs AX, AY, AZ
+(release 1.4.0).
 
 ## Contents
 

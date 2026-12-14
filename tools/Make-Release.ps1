@@ -75,7 +75,8 @@ With the Intel Quartus Prime Programmer (Quartus Prime Lite, free of charge), th
      quartus_pgm -c 1 -m JTAG -o "p;fanacom_max1000.sof"     (JTAG load only)
 
 LED0 lights when FANACOM runs (IC). Then connect the IDE: Machine -> Board on the board's serial port;
-the IDE recognises the MAX1000 and switches to its machine. The button beside the eight LEDs is USER;
+the IDE recognises the MAX1000 and switches to its machine. This configuration (logic version 1.1)
+reads the board's accelerometer into the patch elements AX, AY, AZ (IDE 1.4.0 or later). The button beside the eight LEDs is USER;
 the one on the opposite side is the board's reset. The manual (Manual.pdf, F1 in the IDE): section 9.8.
 "@ | Set-Content (Join-Path $mx 'README.txt') -Encoding UTF8
 $mxZip = Join-Path $out "FANACOM-MAX1000-$version.zip"
