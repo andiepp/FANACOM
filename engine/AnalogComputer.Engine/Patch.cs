@@ -6,7 +6,7 @@ namespace AnalogComputer.Engine;
 /// nothing but a slot for each of their sources, so the engine itself never sees them. Led is the Arty's
 /// RGB LED (three colours), Lamp a one-colour LED (the MAX1000's LED0 … LED7).
 /// </summary>
-public enum ElementKind { Integrator, Summer, Potentiometer, Multiplier, Function, Comparator, Reference, Input, Generator, Switch, Button, Led, Lamp }
+public enum ElementKind { Integrator, Summer, Potentiometer, Multiplier, Function, Comparator, Reference, Input, Generator, Switch, Button, Led, Lamp, Accel }
 
 /// <summary>The waveforms of the signal generator.</summary>
 public enum Waveform { Sine, Ramp, Square }
@@ -89,7 +89,8 @@ public sealed record Capacity(
     int Switches = 2,
     int Buttons = 4,
     int Leds = 2,
-    int Lamps = 0)
+    int Lamps = 0,
+    int Accels = 0)
 {
     public static Capacity Default { get; } = new();
 }

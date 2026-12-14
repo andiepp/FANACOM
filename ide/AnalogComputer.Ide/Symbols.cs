@@ -25,6 +25,7 @@ public sealed record SymbolShape(Size Size, Point Output, (Point At, Entry Entry
         ElementKind.Comparator => new(new(80, 70), new(80, 35), [(new(0, 18), Entry.Left), (new(0, 52), Entry.Left), (new(40, 70), Entry.Bottom)]),
         ElementKind.Reference => new(new(50, 30), new(50, 15), []),
         ElementKind.Input => new(new(56, 30), new(56, 15), []),
+        ElementKind.Accel => new(new(56, 30), new(56, 15), []),
         ElementKind.Generator => new(new(70, 56), new(70, 28), []),
         // the board support package (design 6.11); an LED has no output (its point is never used)
         ElementKind.Switch or ElementKind.Button => new(new(60, 30), new(60, 18), []),
@@ -365,6 +366,32 @@ public sealed class SymbolPainter(PanelPalette palette, double pixelsPerDip)
                 dc.DrawEllipse(palette.Ink, null, new Point(15, 15), 3.5, 3.5);
                 T(e.Setting.ToString("+0.000;−0.000", CultureInfo.InvariantCulture), 10, palette.Faint, new Point(29, 17), isMono: true);
                 break;
+            case ElementKind.Accel:
+            {
+                // the chip, with an arrow along its axis (Z: out of the board); the reading, else the SIM value
+                dc.DrawRectangle(palette.Fill, pen, new Rect(4, 4, 22, 22));
+                var arrow = new Pen(palette.Ink, 1.6);
+                switch (e.Name)
+                {
+                    case "AX":
+                        dc.DrawLine(arrow, new Point(8, 15), new Point(22, 15));
+                        dc.DrawLine(arrow, new Point(22, 15), new Point(18, 11.5));
+                        dc.DrawLine(arrow, new Point(22, 15), new Point(18, 18.5));
+                        break;
+                    case "AY":
+                        dc.DrawLine(arrow, new Point(15, 22), new Point(15, 8));
+                        dc.DrawLine(arrow, new Point(15, 8), new Point(11.5, 12));
+                        dc.DrawLine(arrow, new Point(15, 8), new Point(18.5, 12));
+                        break;
+                    default:
+                        dc.DrawEllipse(null, arrow, new Point(15, 15), 6, 6);
+                        dc.DrawEllipse(palette.Ink, null, new Point(15, 15), 2, 2);
+                        break;
+                }
+                double a = valueOf?.Invoke(e.Name) ?? e.Setting;
+                T(a.ToString("+0.000;−0.000", CultureInfo.InvariantCulture), 10, palette.Faint, new Point(29, 17), isMono: true);
+                break;
+            }
         }
 
         // weights at plugged inputs (as written in the classic symbol)
@@ -427,7 +454,7 @@ public sealed class SymbolPainter(PanelPalette palette, double pixelsPerDip)
         ElementKind.Multiplier or ElementKind.Function or ElementKind.Generator => 14,
         ElementKind.Comparator => 24,
         ElementKind.Reference => 22,
-        ElementKind.Input => 30,
+        ElementKind.Input or ElementKind.Accel => 30,
         ElementKind.Switch or ElementKind.Button => 19,
         _ => 10,
     };

@@ -11,9 +11,10 @@ public class FrameTests
     {
         foreach (var example in ExampleLibrary.All)
         {
-            var (table, error) = PanelCompiler.Build(example.Build());
+            var doc = example.Build();
+            var (table, error) = PanelCompiler.Build(doc);
             Assert.True(error is null, error);
-            Assert.True(table!.Formats.FrameSeconds == 1e-6, $"{example.Title}: {HardwareImage.FrameClocks(table)} clocks");
+            Assert.True(table!.Formats.FrameSeconds == doc.Profile.FrameChoices[0], $"{example.Title}: {doc.Profile.FrameClocks(table)} clocks");
         }
     }
 

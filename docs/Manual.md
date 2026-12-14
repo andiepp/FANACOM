@@ -476,7 +476,7 @@ without a board.
 | Analog inputs | A0 … A8 | A0 … A7 |
 | Frame | 1 or 2 µs | 2, 5 or 10 µs |
 | Capture | 4,096 samples a channel | 1,024 samples a channel |
-| Board's own | SW0, SW1, BTN0 … BTN3, LD4, LD5 | the button USER, LED0 … LED7 |
+| Board's own | SW0, SW1, BTN0 … BTN3, LD4, LD5 | the button USER, LED0 … LED7, the accelerometer AX, AY, AZ |
 | Stream, startup patch | yes | no |
 
 **Loading.** The board's configuration is `fanacom_max1000.pof` (or
@@ -494,7 +494,8 @@ Arty. The IDE reads from the board which one it is: the status line shows
 BOARD MAX1000, and the palette, the rack and the frames switch to the small
 machine. A patch that is too big for it shows what is missing in the status
 line. Every example fits except *Switch, lag and LED*, which needs the Arty's
-switch.
+switch; *MAX1000: tilt the board* in turn needs the MAX1000's accelerometer,
+and SIM switches to the MAX1000 when it is opened without a board.
 
 **Pins** (the header, 3.3 V logic):
 
@@ -511,6 +512,24 @@ so a FANACOM loaded from a `.sof` file is gone. The LEDs **LED0 … LED7** are e
 their own, in the palette as *LED* and in the rack's MAX1000 field: one input
 each, dark at 0 MU and below, full at +1 MU. While the patch leaves them free,
 LED0 … LED3 are the machine's lamps: **IC, OP, HOLD and overload**.
+
+**Accelerometer.** The MAX1000 carries a 3-axis accelerometer, an ST LIS3DH.
+Its axes are the elements **AX, AY and AZ** (in the palette as *Acceleration*,
+in the rack's ACCELEROMETER field): sources like the analog inputs, each with a
+new reading 1,344 times a second at 12 bits. The chip's full scale is ±1 MU:
+±2 g by default, so 1 g is 0.5 MU and a board lying flat gives AZ ≈ +0.5.
+An axis reads +1 g when it points up: **+X** points across the board towards
+the edge with the eight LEDs, **+Y** along it towards the USB connector, and
+**+Z** out of the side with the components.
+Right click on an axis → **Full scale** chooses ±2, 4, 8 or 16 g; it is one
+setting for all three axes and is saved with the patch. The equations show
+each axis with its scale, for example `AX = a_x / 2 g`. The chip's zero is
+not exact (a few hundredths of a g) and its readings vary by about 5 … 13 mg
+(RMS) at rest; a patch that needs an exact zero subtracts it with a
+potentiometer on a reference, and one that needs a quieter value smooths it
+with an integrator (a first-order lag). In SIM, and with a FANACOM
+configuration older than this one (logic version 1.1), an axis is a value set
+like an input's: the mouse wheel or a double click, −1 … +1.
 
 ## 10. Files and examples
 
@@ -535,6 +554,7 @@ The **Examples** menu has:
 | Heat conduction in a rod | A partial differential equation by the method of lines. |
 | Low-pass filter | A signal generator through a first-order filter. |
 | Switch, lag and LED | The board's switch, a first-order lag, and an RGB LED that shows it (section 9.7). |
+| MAX1000: tilt the board | A ball rolls on a plane between two walls; the plane is the MAX1000, its slope the accelerometer's AX (section 9.8). |
 
 ![Bouncing ball: the comparator reverses the speed at the floor](images/bouncing-ball.png)
 

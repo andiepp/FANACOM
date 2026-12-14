@@ -25,3 +25,4 @@ release/
 fpga/sim/vectors_serial/
 fpga/max1000/build/
 fpga/sim/build_max1000/
+fpga/sim/build_accel/

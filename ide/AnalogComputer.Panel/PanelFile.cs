@@ -65,7 +65,7 @@ public static class PanelFile
                 Kind = e.Kind,
                 X = e.X,
                 Y = e.Y,
-                Setting = e.Kind is ElementKind.Potentiometer or ElementKind.Reference or ElementKind.Input or ElementKind.Generator or ElementKind.Switch ? e.Setting : null,
+                Setting = e.Kind is ElementKind.Potentiometer or ElementKind.Reference or ElementKind.Input or ElementKind.Generator or ElementKind.Switch or ElementKind.Accel ? e.Setting : null,
                 TimeScale = e.Kind == ElementKind.Integrator ? e.TimeScale : null,
                 Function = e.Function,
                 Waveform = e.Kind == ElementKind.Generator ? e.Waveform : null,
@@ -99,12 +99,14 @@ public static class PanelFile
             Scope = c.Scope,
             Run = c.Run,
         };
+        if (Array.IndexOf(SerialImage.AccelFullScales, doc.Run.AccelFullScale) < 0)
+            throw new PatchException($"the accelerometer has no full scale of {doc.Run.AccelFullScale} g (2, 4, 8 or 16)");
         if (doc.Scope.Channels.Length != 4)
             doc.Scope.Channels = [.. doc.Scope.Channels.Concat(new string?[4]).Take(4)];
         foreach (var e in c.Elements)
         {
             var type = ElementType.Of(e.Kind);
-            if (!e.Name.StartsWith(type.Prefix, StringComparison.Ordinal) || !int.TryParse(e.Name.AsSpan(type.Prefix.Length), out _))
+            if (type.NumberOf(e.Name) is null)
                 throw new PatchException($"element name {e.Name} does not fit its kind {e.Kind}");
             if (doc.Find(e.Name) is not null)
                 throw new PatchException($"{e.Name} is twice in the file");

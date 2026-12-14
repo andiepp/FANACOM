@@ -1,6 +1,7 @@
 // The MAX1000 top level's serial protocol (fpga/max1000/fanacom_max1000.sv) at 4 Mbaud, against the
 // Arty firmware's rules (design 5): every command, the error answers, the restart after a pause, the
-// engine reset, and the outside world's registers (inputs from the ADC model, LEDs, the button).
+// engine reset, and the outside world's registers (inputs from the ADC model, LEDs, the button, the
+// accelerometer with the LIS3DH model: test T2 of design/max1000-accelerometer.md).
 //   run_max1000_sim.ps1
 `timescale 1ns / 1ps
 
@@ -13,10 +14,23 @@ module tb_max1000;
     logic [1:0] cmp;
     always #41.667 clk12 = !clk12;
 
-    fanacom_max1000 #(.REFRESH_BITS(12), .DEBOUNCE_TICKS(2), .TIMEOUT_TICKS(4)) dut (
-        .CLK12M(clk12), .USER_BTN(btn), .UART_RXD(rxd), .UART_TXD(txd), .LED(led), .DAC(dac), .CMP(cmp));
+    logic sen_cs, sen_spc, sen_sdi;
+    wire  sen_sdo;
+    fanacom_max1000 #(.REFRESH_BITS(12), .DEBOUNCE_TICKS(2), .TIMEOUT_TICKS(4), .ACCEL_START(2000)) dut (
+        .CLK12M(clk12), .USER_BTN(btn), .UART_RXD(rxd), .UART_TXD(txd), .LED(led), .DAC(dac), .CMP(cmp),
+        .SEN_CS(sen_cs), .SEN_SPC(sen_spc), .SEN_SDI(sen_sdi), .SEN_SDO(sen_sdo));
+    lis3dh_model #(.TV(50.0), .PERIOD(100000.0)) chip (.cs(sen_cs), .spc(sen_spc), .sdi(sen_sdi), .sdo(sen_sdo));
 
     int errors = 0;
+    // a value of the chip's last or the reading before (a read over the serial port takes as long
+    // as the model's 100 us between readings); slot: as the slot holds it (<< 15)
+    function automatic bit recent(input longint v, input int axis, input bit slot);
+        for (int n = chip.n_read - 1; n <= chip.n_read; n++) begin
+            longint w = slot ? longint'(signed'(chip.sample(n, axis))) <<< 15 : longint'(chip.sample(n, axis));
+            if (v == w) return 1'b1;
+        end
+        return 1'b0;
+    endfunction
     task automatic check(input bit ok, input string what);
         if (!ok) begin
             errors++;
@@ -85,7 +99,7 @@ module tb_max1000;
         begin
             byte unsigned c0, c1;
             next_byte(c0);  next_byte(c1);
-            check({c1, c0} == crc16(h), $sformatf("answer CRC to %02X", cmd));
+            check({c1, c0} == crc16(h), $sformatf("answer CRC to %02X at %0t: %p crc %02X%02X", cmd, $time, h, c1, c0));
         end
         check(h[0] == (cmd | 8'h80), $sformatf("answer command %02X to %02X", h[0], cmd));
         check(len >= 1, "answer has a status");
@@ -124,6 +138,9 @@ module tb_max1000;
     task automatic read1(input int a, output longint d);
         byte unsigned q[$], p[$];
         put16(q, a);
+`ifdef DEBUG_READS
+        $display("%0t read1 %04X", $time, a);
+`endif
         transact(8'h03, q, 0, p);
         check(p.size() == 8, "read answers 8 bytes");
         d = get(p, 0, 8);
@@ -141,7 +158,7 @@ module tb_max1000;
         check(get(p, 0, 4) == 32'h46414E41, "hello id");
         check(get(p, 4, 4) == 32'h00010000, "hello version");
         check(get(p, 8, 4) == 100000000, "hello clock");
-        check(get(p, 12, 4) == 32'h00010000, "hello logic version");
+        check(get(p, 12, 4) == 32'h00010001, "hello logic version");
         check(get(p, 16, 2) == 1024, "hello capture samples");
         check(get(p, 18, 2) == 2048, "hello largest payload");
         check(p[20] == 1, "hello profile");
@@ -266,14 +283,40 @@ module tb_max1000;
         read1(16'h0032, d);
         check(d == 0, $sformatf("slot of the released button = %016X", d));
 
+        // the accelerometer: AX -> slot 0x40, AZ -> slot 0x42; AY off (its slot written 0 first: an
+        // unwritten slot is undefined in the simulation)
+        write1(16'h0041, 0);
+        q = {};  put16(q, 16'hF060);  put64(q, 64'h140);  put16(q, 16'hF062);  put64(q, 64'h142);
+        transact(8'h02, q, 0, p);
+        #400000;
+        read1(16'hF063, d);
+        check(d[7:0] == 8'h33 && d[9:8] == 2'b11 && d[17:16] == 0, $sformatf("accelerometer reads %08X", d));
+        check(chip.regs[8'h23] == 8'h88 && chip.regs[8'h20] == 8'h97, "accelerometer set up");
+        read1(16'hF060, d);
+        check(recent(d[15:0], 0, 0) && d[31:16] >= 3, $sformatf("AX reads %08X, reading %0d", d, chip.n_read));
+        read1(16'h0040, d);
+        check(recent(d, 0, 1), $sformatf("slot of AX = %016X", d));
+        read1(16'h0042, d);
+        check(recent(d, 2, 1), $sformatf("slot of AZ = %016X", d));
+        read1(16'h0041, d);
+        check(d == 0, $sformatf("AY is off, its slot = %016X", d));
+        q = {};  put16(q, 16'hF063);  put64(q, 64'h1);                // +-4 g
+        transact(8'h02, q, 0, p);
+        #300000;
+        read1(16'hF063, d);
+        check(d[17:16] == 2'd1 && chip.regs[8'h23] == 8'h98, $sformatf("full scale 4 g: %08X, CTRL_REG4 %02X", d, chip.regs[8'h23]));
+
         // the engine reset clears the outside world's maps
         transact(8'h05, {}, 0, p);
         read1(16'hF050, d);
         check(d[8:0] == 0, $sformatf("LED0 after reset %08X", d));
         write1(16'h0020, 0);
-        #40000;
+        write1(16'h0040, 0);
+        #250000;
         read1(16'h0020, d);
         check(d == 0, $sformatf("input 3 still writes after reset: %016X", d));
+        read1(16'h0040, d);
+        check(d == 0, $sformatf("AX still writes after reset: %016X", d));
         transact(8'h01, {}, 0, p);
 
         // a long write list and a long block, to the largest payload

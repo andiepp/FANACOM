@@ -64,7 +64,7 @@ public sealed class RackLayout
         ElementKind.Potentiometer => (C("#7A6544"), C("#5A4A30")),
         ElementKind.Multiplier or ElementKind.Function or ElementKind.Comparator => (C("#6E4F6E"), C("#523A52")),
         ElementKind.Reference or ElementKind.Generator => (C("#55595E"), C("#3A3D41")),
-        ElementKind.Input => (C("#3F6466"), C("#2C4A4C")),
+        ElementKind.Input or ElementKind.Accel => (C("#3F6466"), C("#2C4A4C")),
         _ => (C("#3E444B"), C("#262A2F")),
     };
 
@@ -97,7 +97,7 @@ public sealed class RackLayout
             l.Fields.Add(new RackField(title, r, top, bottom));
             for (int i = 0; i < count; i++)
             {
-                string name = type is { } t ? t.Prefix + (t.FirstNumber + i) : PanelPalette.ChannelName(i);
+                string name = type is { } t ? t.NameOf(i) : PanelPalette.ChannelName(i);
                 var slot = new RackSlot(type is null ? "" : name, type, new Rect(r.X + Pad + i * SlotWidth, r.Y + Header, SlotWidth, AmpHeight));
                 l.Slots.Add(slot);
                 if (type is null)
@@ -115,19 +115,22 @@ public sealed class RackLayout
                 .Concat(Enumerable.Range(0, cap.Buttons).Select(i => (Name: $"BTN{i}", Type: ElementType.Button)))
                 .Concat(Enumerable.Range(0, cap.Leds).Select(i => (Name: $"LD{ElementType.Led.FirstNumber + i}", Type: ElementType.Led)))
                 .Concat(Enumerable.Range(0, cap.Lamps).Select(i => (Name: $"LED{i}", Type: ElementType.Lamp))).ToList();
-            if (parts.Count == 0)
-                goto rows;       // a machine without a periphery
-            var r = new Rect(x, Margin, parts.Count * SlotWidth + 2 * Pad, RowHeight);
-            l.Fields.Add(new RackField(BoardSupport.BoardName(doc.Profile), r, C("#2F5D45"), C("#1F4230")));
-            for (int i = 0; i < parts.Count; i++)
+            if (parts.Count > 0)       // not on a machine without a periphery
             {
-                var slot = new RackSlot(parts[i].Name, parts[i].Type, new Rect(r.X + Pad + i * SlotWidth, r.Y + Header, SlotWidth, AmpHeight));
-                l.Slots.Add(slot);
-                l.AddJacks(slot, parts[i].Type);
+                var r = new Rect(x, Margin, parts.Count * SlotWidth + 2 * Pad, RowHeight);
+                l.Fields.Add(new RackField(BoardSupport.BoardName(doc.Profile), r, C("#2F5D45"), C("#1F4230")));
+                for (int i = 0; i < parts.Count; i++)
+                {
+                    var slot = new RackSlot(parts[i].Name, parts[i].Type, new Rect(r.X + Pad + i * SlotWidth, r.Y + Header, SlotWidth, AmpHeight));
+                    l.Slots.Add(slot);
+                    l.AddJacks(slot, parts[i].Type);
+                }
+                x = r.Right + Gap;
             }
-            x = r.Right + Gap;
         }
-        rows:
+        // the MAX1000's accelerometer, an axis each
+        if (cap.Accels > 0)
+            Field("ACCELEROMETER", ElementType.Accel, cap.Accels);
         // the patch's rows
         var rack = doc.Rack ?? new RackSetup();
         int rows = rack.Rows + 1;
@@ -464,7 +467,7 @@ public sealed class RackView : FrameworkElement
         // overload lamps of the modules in use
         foreach (var slot in layout.Slots)
         {
-            if (slot.Type is not { } t || t.Kind is ElementKind.Potentiometer or ElementKind.Reference or ElementKind.Input || BoardSupport.IsBoard(t.Kind) || document.Find(slot.Element) is null)
+            if (slot.Type is not { } t || t.Kind is ElementKind.Potentiometer or ElementKind.Reference or ElementKind.Input or ElementKind.Accel || BoardSupport.IsBoard(t.Kind) || document.Find(slot.Element) is null)
                 continue;
             Retro.Lamp(dc, RackLayout.LampOf(slot), 4.5, Retro.LampRed, s is not null && s.Overloaded(slot.Element));
         }
@@ -630,7 +633,7 @@ public sealed class RackView : FrameworkElement
         dc.DrawRoundedRectangle(Retro.Solid(Retro.Alpha(Colors.Black, el is null ? 0.15 : 0.35)), null, plate, 2, 2);
         Center(BoardSupport.Label(slot.Element, document.Profile), 12.5, el is null ? Retro.Alpha(Cream, 0.55) : Cream, b.Y + 3);
         var kind = slot.Type.Kind;
-        if (kind is not (ElementKind.Potentiometer or ElementKind.Reference or ElementKind.Input) && !BoardSupport.IsBoard(kind) && el is null)
+        if (kind is not (ElementKind.Potentiometer or ElementKind.Reference or ElementKind.Input or ElementKind.Accel) && !BoardSupport.IsBoard(kind) && el is null)
             Retro.Lamp(dc, RackLayout.LampOf(slot), 4.5, Retro.LampRed, false);
         switch (kind)
         {
@@ -765,6 +768,16 @@ public sealed class RackView : FrameworkElement
                 Retro.Recess(dc, win, Retro.C("#101214"), 2);
                 Center(v.ToString("+0.00;−0.00;0.00", CultureInfo.InvariantCulture), 11, Retro.C("#F3F0E6"), win.Y + 2, Retro.Mono);
                 Center("XADC", 9, Retro.Alpha(Cream, 0.6), b.Y + 76);
+                break;
+            }
+            case ElementKind.Accel:
+            {
+                // the reading on the board (else the SIM value) and the chip's full scale
+                double v = el is null ? 0 : snapshot is { } sn && sn.Has(el.Name) ? sn.Value(el.Name) : el.Setting;
+                var win = new Rect(b.X + 3, b.Y + 50, b.Width - 6, 18);
+                Retro.Recess(dc, win, Retro.C("#101214"), 2);
+                Center(v.ToString("+0.00;−0.00;0.00", CultureInfo.InvariantCulture), 11, Retro.C("#F3F0E6"), win.Y + 2, Retro.Mono);
+                Center($"±{document.Run.AccelFullScale} g", 9, Retro.Alpha(Cream, 0.6), b.Y + 76);
                 break;
             }
             case ElementKind.Potentiometer:
@@ -1144,7 +1157,7 @@ public sealed class RackView : FrameworkElement
     {
         if ((Keyboard.Modifiers & ModifierKeys.Control) != 0)
             return;        // zoom: the window handles it
-        if (layout.SlotAt(e.GetPosition(this)) is { Type: { Kind: ElementKind.Potentiometer or ElementKind.Input or ElementKind.Generator } } slot)
+        if (layout.SlotAt(e.GetPosition(this)) is { Type: { Kind: ElementKind.Potentiometer or ElementKind.Input or ElementKind.Accel or ElementKind.Generator } } slot)
         {
             if (document.Find(slot.Element) is { } el && Editor is { } ed)
                 ed.Turn(el, Math.Sign(e.Delta), (Keyboard.Modifiers & ModifierKeys.Shift) != 0);

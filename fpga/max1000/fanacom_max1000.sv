@@ -23,13 +23,19 @@
 //   0xF020 + c  DAC c (D8..D11)    read: [15:0] the output code (0..65535 for -1.25..+1.25 MU)
 //   0xF040      button USER        write: [7:0] slot, [8] on, [9] off value -1      read: [9:0], [16] pressed
 //   0xF050 + j  LED j (LED0..7)    write: [7:0] the slot it shows, [8] on           read: [8:0], [31:16] code (8 bits, twice)
+//   0xF060 + k  axis k (AX, AY, AZ) write: [7:0] slot, [8] on                        read: [15:0] reading, [31:16] count
+//   0xF063      accelerometer      write: [1:0] full scale (+-2, 4, 8, 16 g)         read: [7:0] WHO_AM_I, [8] present,
+//                                                                                     [9] running, [17:16] full scale
 // An input's result is the ADC's 12 bits scaled to 16 (0..3.3 V at the pin = 0x0000..0xFFF0); with the
 // zero code 0x8000 (1.65 V) the whole range is +-1 MU. An input that is on writes every result into its
 // slot through the engine's queue: Q2.30 = (result - zero code) << 15. The DAC outputs follow the
 // capture's channels A..D (first-order sigma-delta at 25 MHz, for an RC low-pass at the pin); a
 // comparator pin shows whether that comparator's control was >= 0 in its last frame. An LED shows
 // the last value written into its slot (dark at 0 MU and below, full at +1 MU); LED0..LED3 show IC, OP,
-// HOLD and an overload while no slot is mapped to them, as an analog computer's lamps do.
+// HOLD and an overload while no slot is mapped to them, as an analog computer's lamps do. An axis of
+// the accelerometer (max1000_accel.sv, design/max1000-accelerometer.md) that is on writes each new
+// reading into its slot: Q2.30 = reading << 15, so the chip's full scale is +-1 MU. Logic version
+// 1.1 (0x00010001): with the accelerometer.
 `timescale 1ns / 1ps
 
 module fanacom_max1000 #(
@@ -37,7 +43,8 @@ module fanacom_max1000 #(
     parameter int REFRESH_BITS = 17,            // a tick every 2^17 clocks (1.3 ms): the button's slot is written again
     parameter int DEBOUNCE_TICKS = 8,           // 10 ms
     parameter int TIMEOUT_TICKS = 38,           // 50 ms
-    parameter int MAXP = 2048                   // largest payload, both ways
+    parameter int MAXP = 2048,                  // largest payload, both ways
+    parameter int ACCEL_START = 500000          // the accelerometer's boot: 5 ms
 ) (
     input  logic       CLK12M,
     input  logic       USER_BTN,                // low while pressed
@@ -45,9 +52,13 @@ module fanacom_max1000 #(
     output logic       UART_TXD,
     output logic [7:0] LED,
     output logic [3:0] DAC,                     // sigma-delta outputs A..D
-    output logic [1:0] CMP                      // comparator pins
+    output logic [1:0] CMP,                     // comparator pins
+    output logic       SEN_CS,                  // the LIS3DH accelerometer (SPI)
+    output logic       SEN_SPC,
+    output logic       SEN_SDI,
+    input  logic       SEN_SDO
 );
-    localparam logic [31:0] ID = 32'h46414E41, VERSION = 32'h00010000, LOGIC = 32'h00010000, CLK_HZ = 32'd100000000;
+    localparam logic [31:0] ID = 32'h46414E41, VERSION = 32'h00010000, LOGIC = 32'h00010001, CLK_HZ = 32'd100000000;
     localparam logic [7:0]  PROFILE = 8'd1;
     localparam logic [15:0] CAPTURE = 16'd1024, MAXPW = MAXP;
     localparam logic [7:0]  SOF = 8'hA5;
@@ -83,7 +94,7 @@ module fanacom_max1000 #(
     logic        iw_valid = 1'b0;           // from an input or the button, when the protocol has none
     logic [7:0]  iw_slot = '0;
     logic [31:0] iw_data = '0;
-    logic        iw_key = 1'b0;
+    logic        iw_key = 1'b0;                 // the write waiting is the button's or an axis's: kept
     logic        wr_valid, wr_ready;
     logic [15:0] wr_addr;
     logic [63:0] wr_data;
@@ -231,6 +242,14 @@ module fanacom_max1000 #(
     logic [7:0]  led_slot [0:7];
     logic [7:0]  led_on = '0;
     logic [7:0]  led_code [0:7];
+    logic [7:0]  acc_slot [0:2];
+    logic [2:0]  acc_on = '0;
+    // the accelerometer's outputs (the unit is below)
+    logic        a_new, a_present, a_run;
+    logic [15:0] a_val [0:2];
+    logic [15:0] a_count;
+    logic [7:0]  a_who;
+    logic [1:0]  a_fs;
     logic        io_we = 1'b0;              // a write of io_d to io_a (the executor's address and data)
     logic [7:0]  io_a;
     logic [31:0] io_d;
@@ -248,8 +267,11 @@ module fanacom_max1000 #(
         if (io_we && io_a[7:3] == 5'b01010) begin
             led_slot[io_a[2:0]] <= io_d[7:0];  led_on[io_a[2:0]] <= io_d[8];
         end
+        if (io_we && io_a[7:2] == 6'b011000 && io_a[1:0] != 2'd3) begin
+            acc_slot[io_a[1:0]] <= io_d[7:0];  acc_on[io_a[1:0]] <= io_d[8];
+        end
         if (rst) begin
-            in_on <= '0;  pin_on <= '0;  key_on <= 1'b0;  key_neg <= 1'b0;  key_slot <= '0;  led_on <= '0;
+            in_on <= '0;  pin_on <= '0;  key_on <= 1'b0;  key_neg <= 1'b0;  key_slot <= '0;  led_on <= '0;  acc_on <= '0;
             for (int i = 0; i < 8; i++) begin
                 led_slot[i] <= '0;
             end
@@ -266,6 +288,8 @@ module fanacom_max1000 #(
         else if (ra[7:2] == 6'b001000)  io_r = {16'd0, dac_code[ra[1:0]]};
         else if (ra == 8'h40)           io_r = {15'd0, key_state, 6'd0, key_neg, key_on, key_slot};
         else if (ra[7:3] == 5'b01010)   io_r = {led_code[ra[2:0]], led_code[ra[2:0]], 7'd0, led_on[ra[2:0]], led_slot[ra[2:0]]};
+        else if (ra == 8'h63)           io_r = {14'd0, a_fs, 6'd0, a_run, a_present, a_who};
+        else if (ra[7:2] == 6'b011000)  io_r = {a_count, a_val[ra[1:0]]};
     end
 
     // ---- running a request and answering it ---------------------------------------------------------
@@ -541,6 +565,13 @@ module fanacom_max1000 #(
     always_ff @(posedge clk)
         in_res_h <= res_ram[ra[2:0]];
 
+    logic [2:0]         acc_pend = '0, acc_ack = '0;   // axes with a new reading to write
+    logic [1:0]         acc_k;
+    assign acc_k = acc_pend[0] ? 2'd0 : acc_pend[1] ? 2'd1 : 2'd2;
+    always_ff @(posedge clk) begin
+        acc_pend <= (acc_pend & ~acc_ack) | (a_new ? acc_on : 3'd0);
+        if (rst) acc_pend <= '0;
+    end
     logic               p1_v = 1'b0, p2_v = 1'b0;
     logic [7:0]         p1_slot = '0, p2_slot = '0;
     logic signed [17:0] p1_d = '0;
@@ -557,6 +588,7 @@ module fanacom_max1000 #(
         p2_slot <= p1_slot;
         p2_c    <= (p1_d > 18'sd40960) ? 17'sd40960 : (p1_d < -18'sd40960) ? -17'sd40960 : p1_d[16:0];
         key_ack <= 1'b0;
+        acc_ack <= 3'd0;
         if (p2_v && !(iw_valid && iw_key)) begin         // the latest result wins a write still waiting
             iw_valid <= 1'b1;  iw_key <= 1'b0;  iw_slot <= p2_slot;  iw_data <= {p2_c[16:0], 15'd0};
         end else if (iw_valid && !pw_valid && wr_ready)
@@ -565,12 +597,24 @@ module fanacom_max1000 #(
             iw_valid <= 1'b1;  iw_key <= 1'b1;  iw_slot <= key_slot;
             iw_data  <= key_state ? 32'h40000000 : key_neg ? 32'hC0000000 : 32'd0;
             key_ack  <= 1'b1;
+        end else if (!iw_valid && acc_pend != 3'd0) begin
+            iw_valid <= 1'b1;  iw_key <= 1'b1;
+            iw_slot  <= acc_slot[acc_k];
+            iw_data  <= {a_val[acc_k][15], a_val[acc_k], 15'd0};
+            acc_ack[acc_k] <= 1'b1;
         end
         if (rst) begin
             q0_v <= 1'b0;  p1_v <= 1'b0;  p2_v <= 1'b0;  iw_valid <= 1'b0;  iw_key <= 1'b0;  key_ack <= 1'b0;
             clr <= '0;
         end
     end
+
+    // ---- the accelerometer: each new reading of an axis that is on into its slot ---------------------
+    max1000_accel #(.START_CLOCKS(ACCEL_START)) accel (
+        .clk(clk), .rst(sys_rst), .cfg_we(io_we && io_a == 8'h63), .cfg_fs(io_d[1:0]),
+        .cs(SEN_CS), .spc(SEN_SPC), .sdi(SEN_SDI), .sdo(SEN_SDO),
+        .new_v(a_new), .x(a_val[0]), .y(a_val[1]), .z(a_val[2]), .count(a_count),
+        .who(a_who), .present(a_present), .running(a_run), .fs(a_fs));
 
     // ---- DAC outputs: channel value x 0.80078 (-1.25..+1.25 MU -> 1..65535), first-order sigma-delta
     // The Arty's shift-adds, bit for bit, for one channel a clock: each channel moves at 25 MHz.

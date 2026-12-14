@@ -32,7 +32,7 @@ public sealed record BoardProfile(
     /// <summary>The Trenz Electronic MAX1000 (MAX 10 10M08): the small machine on the serial engine, 2, 5 or 10 µs at 100 MHz.</summary>
     public static BoardProfile Max1000 { get; } = new("MAX1000", EngineKind.Serial,
         new Capacity(Integrators: 8, Summers: 16, Potentiometers: 32, Multipliers: 2, Functions: 2, Comparators: 2,
-                     Inputs: 8, Generators: 2, Switches: 0, Buttons: 1, Leds: 0, Lamps: 8),
+                     Inputs: 8, Generators: 2, Switches: 0, Buttons: 1, Leds: 0, Lamps: 8, Accels: 3),
         [2e-6, 5e-6, 10e-6], 100e6, SerialImage.CaptureSamples, SerialImage.MaxSlots);
 
     /// <summary>The boards FANACOM knows.</summary>

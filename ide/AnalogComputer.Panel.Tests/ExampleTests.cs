@@ -12,13 +12,16 @@ public class ExampleTests
 
     private static PanelDocument Doc(string title) => ExampleLibrary.All.Single(e => e.Title == title).Build();
 
+    /// <summary>The MAX1000 example: frames of 2 µs, so a second is half the steps.</summary>
+    private static long Steps(PanelDocument doc, double seconds) => (long)(seconds / PanelCompiler.Build(doc).Table!.Formats.FrameSeconds);
+
     private static Engine Start(PanelDocument doc)
     {
         var (table, error) = PanelCompiler.Build(doc);
         Assert.True(error is null, error);
         var e = new Engine(table!);
         // the inputs and the board's switches and buttons as SIM sets them
-        foreach (var i in doc.Elements.Where(x => x.Kind == ElementKind.Input))
+        foreach (var i in doc.Elements.Where(x => x.Kind is ElementKind.Input or ElementKind.Accel))
             e.SetInput(i.Name, i.Setting);
         foreach (var (name, value) in BoardSupport.KeyValues(doc))
             e.SetInput(name, value);
@@ -34,7 +37,7 @@ public class ExampleTests
     {
         var doc = Doc(title);
         var e = Start(doc);
-        e.Step((long)(doc.Run.OpSeconds * 1e6));
+        e.Step(Steps(doc, doc.Run.OpSeconds));
         Assert.True(!e.AnyOverload, $"overload: {string.Join(", ", e.OverloadedElements)}");
         foreach (var name in doc.Scope.Channels.Where(c => c is not null))
             Assert.InRange(e.Peak(name!), 0.05, 1.0);

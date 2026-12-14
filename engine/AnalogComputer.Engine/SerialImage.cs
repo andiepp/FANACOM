@@ -22,6 +22,23 @@ public static class SerialImage
     public const int Functions = 2;
     public const int CaptureSamples = 1024;
 
+    /// <summary>The MAX1000's accelerometer (design/max1000-accelerometer.md): axis k (AX, AY, AZ) at
+    /// AccelMap + k ([7:0] slot, [8] on; read: [15:0] reading, [31:16] count), the chip at AccelControl
+    /// (write: [1:0] full scale; read: [7:0] WHO_AM_I, [8] present, [9] running, [17:16] full scale).
+    /// A board has it from logic version 1.1 (the hello's firmware field: the MAX1000 has no firmware).</summary>
+    public const int AccelMap = 0xF060;
+    public const int AccelControl = 0xF063;
+    public const uint AccelVersion = 0x00010001;
+    public const byte AccelWhoAmI = 0x33;
+
+    /// <summary>The full scales the chip has, in g: code 0 … 3.</summary>
+    public static readonly int[] AccelFullScales = [2, 4, 8, 16];
+
+    public static ulong AccelWord(int slot, bool on) => (ulong)(uint)(slot & 0xFF) | (on ? 1UL << 8 : 0UL);
+
+    /// <summary>The chip's code of a full scale in g (an unknown one: ±2 g).</summary>
+    public static int AccelCode(int fullScaleG) => Math.Max(0, Array.IndexOf(AccelFullScales, fullScaleG));
+
     /// <summary>Clocks of an element besides its terms and its tail: the element word, the last term's value
     /// read, product (five clocks), rounding and sum.</summary>
     public const int ElementStart = 8;

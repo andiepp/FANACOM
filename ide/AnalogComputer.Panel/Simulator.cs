@@ -165,7 +165,7 @@ public sealed class Simulator : IMachine
         var channelNames = (string?[])doc.Scope.Channels.Clone();
         double newWindow = doc.Scope.Window;
         double newOp = doc.Run.OpSeconds;
-        var inputs = doc.Elements.Where(e => e.Kind == ElementKind.Input).Select(e => (e.Name, e.Setting)).Concat(BoardSupport.KeyValues(doc)).ToArray();
+        var inputs = doc.Elements.Where(e => e.Kind is ElementKind.Input or ElementKind.Accel).Select(e => (e.Name, e.Setting)).Concat(BoardSupport.KeyValues(doc)).ToArray();
         bool halt = doc.Run.HaltOnOverload;
         if (table is null)
         {

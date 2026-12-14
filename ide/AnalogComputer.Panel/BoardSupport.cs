@@ -65,4 +65,15 @@ public static class BoardSupport
     }
 
     public static List<HardwareWrite> MapWrites(PanelDocument doc, Table table) => MapWrites(doc, table, BoardProfile.ArtyZ7);
+
+    /// <summary>The MAX1000 accelerometer's axis maps for a patch's axes (name, index 0 X … 2 Z): each axis
+    /// in the patch writes its slot, the others are off.</summary>
+    public static List<HardwareWrite> AccelMaps(IReadOnlyCollection<(string Name, int Index)> axes, Table table, BoardProfile profile)
+    {
+        var w = new List<HardwareWrite>();
+        for (int k = 0; k < profile.Capacity.Accels; k++)
+            w.Add(new(SerialImage.AccelMap + k, axes.FirstOrDefault(a => a.Index == k) is { Name: not null } axis && table.HasSlot(axis.Name)
+                ? SerialImage.AccelWord(table.SlotOf(axis.Name), true) : 0));
+        return w;
+    }
 }

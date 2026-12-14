@@ -28,9 +28,13 @@ set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC ON
 set_global_assignment -name PHYSICAL_SYNTHESIS_REGISTER_DUPLICATION ON
 set_global_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING ON
 set_global_assignment -name PHYSICAL_SYNTHESIS_EFFORT EXTRA
-if {[info exists ::env(FIT_SEED)]} { set_global_assignment -name SEED $::env(FIT_SEED) }
+# seed 3 meets 100 MHz at 85 C with the accelerometer (98 % full); FIT_SEED tries another
+set seed 3
+if {[info exists ::env(FIT_SEED)]} { set seed $::env(FIT_SEED) }
+set_global_assignment -name SEED $seed
 
 set_global_assignment -name SYSTEMVERILOG_FILE [file join $rtl ac_serial.sv]
+set_global_assignment -name SYSTEMVERILOG_FILE [file join $here max1000_accel.sv]
 set_global_assignment -name SYSTEMVERILOG_FILE [file join $here fanacom_max1000.sv]
 set_global_assignment -name VERILOG_FILE [file join $here max1000_ip.v]
 set_global_assignment -name SEARCH_PATH $rtl
@@ -43,13 +47,14 @@ foreach f {altera_modular_adc_control.v altera_modular_adc_control_fsm.v altera_
 set_global_assignment -name SDC_FILE [file join $adcip altera_modular_adc_control.sdc]
 set_global_assignment -name SDC_FILE [file join $here fanacom_max1000.sdc]
 
-# pins (TEI0001): the board's own, and the header's D8..D13
+# pins (TEI0001): the board's own (with the LIS3DH accelerometer's SPI), and the header's D8..D13
 set pins {
     CLK12M   H6     USER_BTN E6     UART_TXD B4     UART_RXD A4
     LED[0]   A8     LED[1]   A9     LED[2]   A11    LED[3]   A10
     LED[4]   B10    LED[5]   C9     LED[6]   C10    LED[7]   D8
     DAC[0]   J13    DAC[1]   K11    DAC[2]   K12    DAC[3]   J10
     CMP[0]   H10    CMP[1]   H13
+    SEN_CS   L5     SEN_SPC  J6     SEN_SDI  J7     SEN_SDO  K5
 }
 foreach {sig pin} $pins {
     set_location_assignment PIN_$pin -to $sig

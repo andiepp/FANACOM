@@ -8,7 +8,8 @@ namespace AnalogComputer.Panel;
 /// </summary>
 public static class ExampleLibrary
 {
-    public sealed record Example(string Title, Func<PanelDocument> Build);
+    /// <summary>An example; Board: the machine it needs (null: any), as its patch has elements only that board has.</summary>
+    public sealed record Example(string Title, Func<PanelDocument> Build, BoardProfile? Board = null);
 
     public static IReadOnlyList<Example> All { get; } =
     [
@@ -24,6 +25,7 @@ public static class ExampleLibrary
         new("Heat conduction in a rod", HeatConduction),
         new("Low-pass filter (signal generator)", LowPassFilter),
         new("Switch, lag and LED (the board's own)", SwitchAndLed),
+        new("MAX1000: tilt the board", TiltTheBoard, BoardProfile.Max1000),
     ];
 
     /// <summary>A small helper to write patches by hand: places elements on a grid and plugs cords.</summary>
@@ -413,6 +415,52 @@ public static class ExampleLibrary
          .Cord("I1", "S1", "in1").Cord("R1", "S2", "in1").Cord("S1", "S2", "in2")
          .Cord("S1", "LD4", "g").Cord("S2", "LD4", "r")
          .Scope("S1", "S2").Run(8);
+        return b.Doc;
+    }
+
+    /// <summary>A ball rolling on a plane the MAX1000's tilt sets (its accelerometer, AX), between two walls.</summary>
+    public static PanelDocument TiltTheBoard()
+    {
+        var b = new Builder("MAX1000: tilt the board",
+            "A ball rolls on a plane between two walls, and the plane is the MAX1000 itself: its accelerometer's AX is " +
+            "the slope, a_x = g·sin θ (AX = a_x / 2 g at the full scale ±2 g). Tilt the board about its short side and " +
+            "the ball rolls downhill, bounces off a wall and rolls back; LED7 glows while the ball is right of the middle, " +
+            "LED0 while it is left of it. The scope draws x (A) and −v (B).\n" +
+            "Scaling x = X (1 MU = the plane's half length), v = 10·V. I1 (k0 = 100) gives −V from the slope P1·AX, the " +
+            "rolling friction P2 and the walls; I2 (k0 = 10) gives x. A wall is a stiff spring beyond |x| = 0.8: with " +
+            "P7 = x/2, S1 = 0.4 − x/2 and S2 = −(x/2 + 0.4) (P3, P4: the walls at 0.8 halved); the comparators C1 and C2 " +
+            "pass its force (P5, P6: the stiffness, weight 10) only while the ball is in it. S3 = −x for LED0.\n" +
+            "Only the MAX1000 has the accelerometer. In SIM AX is a value you set (right click → SIM value, or the mouse " +
+            "wheel): 0.1 is a slope of about 12°.");
+        b.Doc.Profile = BoardProfile.Max1000;
+        b.Place("AX", ElementKind.Accel, 0, 1, e => e.Setting = 0.1);
+        b.Pot("P1", 1, 1, 0.056, "slope");
+        b.Int("I1", 2, 1, 100);
+        b.Pot("P2", 2, 2.2, 0.01, "friction");
+        b.Int("I2", 3, 1, 10);
+        b.Ref("R1", 3, 2.4, -1);
+        b.Pot("P3", 4, 2.4, 0.4, "wall / 2");
+        b.Pot("P7", 4, 1.2, 0.5, "x / 2");
+        b.Sum("S1", 5, 2.2);
+        b.Pot("P5", 6, 2.2, 1, "stiffness");
+        b.Cmp("C1", 7, 2.2);
+        b.Ref("R2", 3, 3.6, 1);
+        b.Pot("P4", 4, 3.6, 0.4, "wall / 2");
+        b.Sum("S2", 5, 3.4);
+        b.Pot("P6", 6, 3.4, 1, "stiffness");
+        b.Cmp("C2", 7, 3.4);
+        b.Sum("S3", 4, 0);
+        b.Place("LED7", ElementKind.Lamp, 5, 1);
+        b.Place("LED0", ElementKind.Lamp, 5, 0);
+        b.Cord("AX", "P1", "in").Cord("P1", "I1", "in1").Cord("I1", "P2", "in").Cord("P2", "I1", "in2")
+         .Cord("C1", "I1", "in3", 10).Cord("C2", "I1", "in4", 10).Cord("I1", "I2", "in1")
+         .Cord("I2", "P7", "in")
+         .Cord("R1", "P3", "in").Cord("P3", "S1", "in1").Cord("P7", "S1", "in2")
+         .Cord("S1", "C1", "c").Cord("S1", "P5", "in").Cord("P5", "C1", "b")
+         .Cord("R2", "P4", "in").Cord("P4", "S2", "in1").Cord("P7", "S2", "in2")
+         .Cord("S2", "C2", "c").Cord("S2", "P6", "in").Cord("P6", "C2", "a")
+         .Cord("I2", "S3", "in1").Cord("I2", "LED7", "in").Cord("S3", "LED0", "in")
+         .Scope("I2", "I1").Run(20);
         return b.Doc;
     }
 

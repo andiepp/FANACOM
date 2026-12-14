@@ -1,3 +1,4 @@
+using System.Globalization;
 using AnalogComputer.Engine;
 
 namespace AnalogComputer.Panel;
@@ -8,7 +9,7 @@ namespace AnalogComputer.Panel;
 public sealed record Port(string Name, bool Weighted);
 
 /// <summary>What every kind of element looks like to the panel: its prefix, its jacks, how many the machine has.</summary>
-public sealed record ElementType(ElementKind Kind, string Prefix, string Title, int FirstNumber, Port[] Ports)
+public sealed record ElementType(ElementKind Kind, string Prefix, string Title, int FirstNumber, Port[] Ports, string[]? Names = null)
 {
     private static readonly Port[] Amplifier =
         [new("in1", true), new("in2", true), new("in3", true), new("in4", true)];
@@ -29,8 +30,32 @@ public sealed record ElementType(ElementKind Kind, string Prefix, string Title, 
     public static ElementType Led { get; } = new(ElementKind.Led, "LD", "LED", 4, [new("r", false), new("g", false), new("b", false)]);
     public static ElementType Lamp { get; } = new(ElementKind.Lamp, "LED", "LED", 0, [new("in", false)]);
 
+    /// <summary>The MAX1000's accelerometer: one element per axis, named by its axis (AX, AY, AZ).</summary>
+    public static ElementType Accel { get; } = new(ElementKind.Accel, "A", "Acceleration", 0, [], ["AX", "AY", "AZ"]);
+
     public static IReadOnlyList<ElementType> All { get; } =
-        [Integrator, Summer, Potentiometer, Multiplier, Function, Comparator, Reference, Input, Generator, Switch, Button, Led, Lamp];
+        [Integrator, Summer, Potentiometer, Multiplier, Function, Comparator, Reference, Input, Generator, Switch, Button, Led, Lamp, Accel];
+
+    /// <summary>The name of the kind's element i (from 0): its prefix and number, or its own name.</summary>
+    public string NameOf(int i) => Names is { } n ? n[i] : Prefix + (FirstNumber + i);
+
+    /// <summary>The element's number in its name (for a kind with names of its own: its index), or null if
+    /// the name is not one of this kind.</summary>
+    public int? NumberOf(string name)
+    {
+        if (Names is { } n)
+            return Array.IndexOf(n, name) is int i and >= 0 ? i : null;
+        return name.StartsWith(Prefix, StringComparison.Ordinal) && int.TryParse(name.AsSpan(Prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out int k) ? k : null;
+    }
+
+    /// <summary>Whether the name is one this kind's elements can have on a machine of this capacity.</summary>
+    public bool Fits(string name, Capacity c)
+    {
+        if (NumberOf(name) is not int n)
+            return false;
+        int first = Names is null ? FirstNumber : 0, max = Count(c);
+        return n >= first && (max == int.MaxValue || n < first + max);
+    }
 
     /// <summary>Every element has an output but the LEDs.</summary>
     public bool HasOutput => Kind is not (ElementKind.Led or ElementKind.Lamp);
@@ -52,6 +77,7 @@ public sealed record ElementType(ElementKind Kind, string Prefix, string Title, 
         ElementKind.Button => c.Buttons,
         ElementKind.Led => c.Leds,
         ElementKind.Lamp => c.Lamps,
+        ElementKind.Accel => c.Accels,
         _ => int.MaxValue,
     };
 
@@ -101,7 +127,7 @@ public sealed class PanelElement
 
     public ElementType Type => ElementType.Of(Kind);
 
-    public int Number => int.Parse(Name.AsSpan(Type.Prefix.Length));
+    public int Number => Type.NumberOf(Name) ?? throw new PatchException($"{Name} is not a name of kind {Kind}");
 
     public PanelElement Clone() => (PanelElement)MemberwiseClone();
 }
@@ -150,6 +176,9 @@ public sealed class RunSettings
     /// time-scale switch of the classic machines. The product must stay within the machine's 1000.
     /// </summary>
     public int TimeScale { get; set; } = 1;
+
+    /// <summary>The MAX1000 accelerometer's full scale in g (2, 4, 8, 16): ±full scale = ±1 MU (D13).</summary>
+    public int AccelFullScale { get; set; } = 2;
 }
 
 /// <summary>Everything on the patch panel: elements, wires, scope and run settings. Saved as a JSON file.</summary>
@@ -183,9 +212,9 @@ public sealed class PanelDocument
     public string NextName(ElementType type)
     {
         int max = type.Count(Capacity);
-        for (int n = type.FirstNumber; max == int.MaxValue || n < type.FirstNumber + max; n++)
+        for (int i = 0; max == int.MaxValue || i < max; i++)
         {
-            string name = type.Prefix + n;
+            string name = type.NameOf(i);
             if (Find(name) is null)
                 return name;
         }
@@ -199,8 +228,7 @@ public sealed class PanelDocument
         {
             if (Find(name) is not null)
                 throw new PatchException($"{name} is already on the panel");
-            if (!name.StartsWith(type.Prefix, StringComparison.Ordinal) || !int.TryParse(name.AsSpan(type.Prefix.Length), out int n)
-                || n < type.FirstNumber || (type.Count(Capacity) != int.MaxValue && n >= type.FirstNumber + type.Count(Capacity)))
+            if (!type.Fits(name, Capacity))
                 throw new PatchException($"the machine has no {name}");
         }
         var e = new PanelElement

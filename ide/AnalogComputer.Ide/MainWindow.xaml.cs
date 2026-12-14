@@ -82,7 +82,15 @@ public partial class MainWindow : Window
         foreach (var ex in ExampleLibrary.All)
         {
             var item = new MenuItem { Header = ex.Title.Replace("_", "__") };
-            item.Click += (_, _) => { if (ConfirmDiscard()) Load(ex.Build(), null, start: true); };
+            item.Click += (_, _) =>
+            {
+                if (!ConfirmDiscard())
+                    return;
+                Load(ex.Build(), null, start: true);
+                // an example for one board: SIM becomes that machine (a board keeps its own)
+                if (ex.Board is { } needs && board is null)
+                    UseProfile(needs);
+            };
             ExamplesMenu.Items.Add(item);
         }
 
@@ -488,6 +496,7 @@ public partial class MainWindow : Window
         Add(ElementType.Button, 0, "Button");
         Add(ElementType.Led, 0, "RGB LED");
         Add(ElementType.Lamp, 0, "LED");
+        Add(ElementType.Accel, 0, "Acceleration");
         // a new reference takes the sign of the palette button it came from
         Panel.Placed = e =>
         {
@@ -1044,6 +1053,11 @@ public partial class MainWindow : Window
                 "Constants come from a reference through a potentiometer.",
             ElementKind.Input =>
                 "An analog input (XADC on the board). In SIM its value is set with the mouse wheel or a double click (−1 … +1).",
+            ElementKind.Accel =>
+                $"{el.Name} = a_{char.ToLowerInvariant(el.Name[1])} / {doc.Run.AccelFullScale} g\n\nOne axis of the MAX1000's accelerometer (LIS3DH, " +
+                "1344 readings per second, 12 bits): the chip's full scale is ±1 MU, so a board lying flat gives AZ = 1 g. " +
+                "Right click: the full scale (±2, 4, 8 or 16 g, the same for all three axes). In SIM, and on a board " +
+                "image without the accelerometer, its value is set with the mouse wheel or a double click (−1 … +1).",
             ElementKind.Generator =>
                 "y = A·wave(2π·f·t): sine, ramp (−A … +A) or square (+A, then −A)\n\nSignal generator, a 48-bit phase counter " +
                 "that advances every frame (frequency steps of 3.6 nHz, up to 50 kHz). Mouse wheel: frequency ±1 %, Shift ±0.1 %; " +
@@ -1499,6 +1513,21 @@ public partial class MainWindow : Window
               && Rack.Layout.Slot("SW0") is null && Rack.Layout.Slot("LD4") is null, "SIM as MAX1000: the rack's MAX1000 field, LED0 … LED7 and USER");
         Panel.PlaceAt(ElementType.Lamp, new Point(900, 100));
         Check(doc.Find("LED0") is { Kind: ElementKind.Lamp }, "SIM as MAX1000: an LED placed as LED0");
+        // the accelerometer: AX … AZ on the rack's ACCELEROMETER field, placed as AX, its full scale per patch
+        Check(Rack.Layout.Fields.Any(f => f.Title == "ACCELEROMETER") && Rack.Layout.Slot("AZ") is not null
+              && Rack.Layout.OutputsOf("AY").Count > 0, "SIM as MAX1000: the rack's ACCELEROMETER field");
+        Panel.PlaceAt(ElementType.Accel, new Point(900, 200));
+        Check(doc.Find("AX") is { Kind: ElementKind.Accel }, "SIM as MAX1000: an axis placed as AX");
+        var accelMenu = new ContextMenu();
+        Panel.AccelMenu(accelMenu, doc["AX"], rack: false);
+        ((MenuItem)((MenuItem)accelMenu.Items[0]).Items[2]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Check(doc.Run.AccelFullScale == 8 && EquationsBox.Text.Contains("= a_x / 8 g", StringComparison.Ordinal),
+              $"SIM as MAX1000: full scale ±8 g ({doc.Run.AccelFullScale})");
+        var tilt = ExampleLibrary.All.Single(x => x.Title == "MAX1000: tilt the board");
+        Load(tilt.Build(), null, start: true);
+        sim.RunFor(3);
+        Refresh();
+        Check(sim.Error is null && Panel.ValueOf("I2") is > 0.75 and < 0.9, $"tilt the board: the ball at the right wall ({Panel.ValueOf("I2")})");
         Load(ExampleLibrary.HarmonicOscillator(), null, start: true);
         Check(doc.Profile == BoardProfile.Max1000, "SIM as MAX1000: a loaded patch keeps the machine");
         UseProfile(BoardProfile.ArtyZ7);
@@ -1530,6 +1559,8 @@ public partial class MainWindow : Window
             ? PanelFile.Load(patch)
             : ExampleLibrary.All[int.Parse(patch, CultureInfo.InvariantCulture)].Build();
         Load(d, null, start: !op);
+        if (!patch.EndsWith(".acpatch", StringComparison.OrdinalIgnoreCase) && ExampleLibrary.All[int.Parse(patch, CultureInfo.InvariantCulture)].Board is { } needs)
+            UseProfile(needs);
         if (op)
         {
             sim.RunFor(0.001);

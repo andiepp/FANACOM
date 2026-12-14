@@ -158,6 +158,16 @@ public static class Equations
                     $"{Parameter.WithUnit(e)}   {e.Name}: a = {Number(e.Setting)}, full scale {Parameter.Number(e.Maximum!.Value)}"));
         }
 
+        // the MAX1000's accelerometer: each axis and its scale (D13: the chip's full scale is 1 MU)
+        var axes = Sorted(doc, ElementKind.Accel);
+        if (axes.Count > 0)
+        {
+            int g = doc.Run.AccelFullScale;
+            lines.Add(new Line($"Accelerometer (±1 MU = ±{g} g)", null));
+            foreach (var e in axes)
+                lines.Add(new Line(e.Name, $"a_{char.ToLowerInvariant(e.Name[1])} / {g} g"));
+        }
+
         // the board's LEDs (design 6.11): each colour and what it shows
         var leds = Sorted(doc, ElementKind.Led);
         var lit = leds.SelectMany(e => BoardSupport.Colours.Where(c => doc.WireAt(e.Name, c) is not null).Select(c => (e, c))).ToList();

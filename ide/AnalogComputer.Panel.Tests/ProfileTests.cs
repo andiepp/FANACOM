@@ -21,7 +21,7 @@ public class ProfileTests(ITestOutputHelper output)
         foreach (var ex in ExampleLibrary.All)
         {
             var doc = OnMax(ex.Build());
-            if (doc.Elements.Any(e => BoardSupport.IsBoard(e.Kind)))
+            if (doc.Elements.Any(e => e.Type.Count(doc.Capacity) == 0))
             {
                 // the Arty's own switches and LEDs: not on this board
                 Assert.Contains("too many", PanelCompiler.Build(doc).Error);

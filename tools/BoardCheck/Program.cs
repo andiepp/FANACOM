@@ -8,6 +8,8 @@
 //   dotnet run --project tools/BoardCheck -- <port> stream      the stream (4.11) at 40 kS/s against the model, sample for sample, nothing lost
 //   dotnet run --project tools/BoardCheck -- <port> patch       the startup patch (4.11): store, read back, run as at power-up, clear
 //   dotnet run --project tools/BoardCheck -- <port> keys [s]    switches, buttons, RGB LEDs (6.11): LED codes, then the keys by hand
+//   dotnet run --project tools/BoardCheck -- <port> accel [s] [g]  the MAX1000's accelerometer: presence, reading rate, each axis's mean and noise
+//   dotnet run --project tools/BoardCheck -- <port> tilt        the example "MAX1000: tilt the board" through the IDE's Board machine (board lying flat)
 //
 // Every check runs on either board (design 4.12): the board's hello names it, and the check takes that
 // board's machine, image, inputs, pins, keys and LEDs. The MAX1000 has no stream and no startup patch.
@@ -30,6 +32,8 @@ if (args.Length < 2)
 }
 if (args[1] == "machine")
     return MachineCheck.Run(args[0]);
+if (args[1] == "tilt")
+    return TiltCheck.Run(args[0]);
 
 using var link = Board.Connect(args[0], 3000);   // 4 Mbaud, or 921,600 for firmware 1.0
 var info = link.Info!;
@@ -45,8 +49,107 @@ return args[1] switch
     "stream" => StreamCheck.Run(link, info),
     "patch" => PatchCheck.Run(link, info),
     "keys" => KeysCheck.Run(link, info, args.Length > 2 ? double.Parse(args[2], CultureInfo.InvariantCulture) : 60),
+    "accel" => AccelCheck.Run(link, info, args.Length > 2 ? double.Parse(args[2], CultureInfo.InvariantCulture) : 10,
+                              args.Length > 3 ? int.Parse(args[3], CultureInfo.InvariantCulture) : 2),
     _ => 2,
 };
+
+/// <summary>The MAX1000's accelerometer (design/max1000-accelerometer.md, T3 … T5): WHO_AM_I, present and
+/// running; the reading counter over the time (the data rate); each axis's mean and RMS noise in g.</summary>
+/// <summary>T6 of the accelerometer: the tilt example on the board through the IDE's Board machine. The
+/// board lies flat: AX is its small offset (not the example's SIM value 0.1), and the ball rolls slowly
+/// downhill into a wall (|x| about 0.8).</summary>
+static class TiltCheck
+{
+    public static int Run(string port)
+    {
+        using var b = Board.Open(port);
+        Console.WriteLine($"{b.Name}: logic {b.Info?.FirmwareText}, {b.Profile.Name}, accelerometer {b.Accelerometer}");
+        if (!b.Accelerometer)
+        {
+            Console.WriteLine("FAIL: the board has no accelerometer");
+            return 1;
+        }
+        var doc = ExampleLibrary.TiltTheBoard();
+        doc.Profile = b.Profile;
+        doc.Run.Mode = RunMode.Manual;
+        b.Apply(doc);
+        b.IC();
+        Thread.Sleep(200);
+        b.OP();
+        Thread.Sleep(6000);                                  // a slope of 1 % of a g rolls the ball 0.8 MU in about 2 s
+        var s = b.Latest;
+        double reg = (short)(b.ReadAsync(SerialImage.AccelMap, 1).Result[0] & 0xFFFF) / 32768.0;
+        double ax = s?.Value("AX") ?? double.NaN, x = s?.Value("I2") ?? double.NaN;
+        Console.WriteLine($"AX in its slot {ax:+0.0000;-0.0000} MU, the register {reg:+0.0000;-0.0000} MU; the ball at x = {x:+0.000;-0.000}; error {b.Error ?? b.Fault ?? "none"}");
+        bool ok = Math.Abs(ax - reg) < 0.01 && Math.Abs(ax) < 0.05 && Math.Abs(Math.Abs(x) - 0.8) < 0.08 && Math.Sign(x) == Math.Sign(ax);
+        b.IC();
+        Console.WriteLine(ok ? "PASS" : "FAIL");
+        return ok ? 0 : 1;
+    }
+}
+
+static class AccelCheck
+{
+    public static int Run(BoardLink link, BoardInfo info, double seconds, int fullScaleG)
+    {
+        if (info.Profile.Capacity.Accels == 0 || info.Firmware < SerialImage.AccelVersion)
+        {
+            Console.WriteLine($"FAIL: {info.Profile.Name}, logic {info.FirmwareText}: no accelerometer (logic 1.1 has it)");
+            return 1;
+        }
+        int code = SerialImage.AccelCode(fullScaleG);
+        link.WriteOne(SerialImage.AccelControl, (ulong)code);
+        Thread.Sleep(300);                                   // the chip's new full scale, then a few readings
+        ulong c = link.ReadOne(SerialImage.AccelControl);
+        bool present = (c >> 8 & 1) != 0, running = (c >> 9 & 1) != 0;
+        int fs = SerialImage.AccelFullScales[(int)(c >> 16 & 3)];
+        Console.WriteLine($"WHO_AM_I 0x{c & 0xFF:X2}, present {present}, running {running}, full scale ±{fs} g");
+        bool ok = (c & 0xFF) == SerialImage.AccelWhoAmI && present && running && fs == fullScaleG;
+        var axes = new[] { SerialImage.AccelMap, SerialImage.AccelMap + 1, SerialImage.AccelMap + 2 };
+        var sums = new double[3];
+        var squares = new double[3];
+        var min = new double[] { 9, 9, 9 };
+        var max = new double[] { -9, -9, -9 };
+        int n = 0;
+        long counted = 0;
+        ulong lowBits = 0;                                   // the raw readings' bits: which ones the chip sets (resolution)
+        var distinct = new HashSet<ulong>[] { [], [], [] };
+        int last = (int)(link.ReadOne(axes[0]) >> 16 & 0xFFFF);
+        var watch = Stopwatch.StartNew();
+        while (watch.Elapsed.TotalSeconds < seconds)
+        {
+            var v = link.ReadAll(axes);
+            for (int k = 0; k < 3; k++)
+            {
+                lowBits |= v[k] & 0xFFFF;
+                distinct[k].Add(v[k] & 0xFFFF);
+                double g = (short)(v[k] & 0xFFFF) / 32768.0 * fs;
+                sums[k] += g;
+                squares[k] += g * g;
+                min[k] = Math.Min(min[k], g);
+                max[k] = Math.Max(max[k], g);
+            }
+            int count = (int)(v[0] >> 16 & 0xFFFF);
+            counted += (count - last) & 0xFFFF;
+            last = count;
+            n++;
+            Thread.Sleep(5);
+        }
+        double rate = counted / watch.Elapsed.TotalSeconds;
+        Console.WriteLine($"{n} reads in {watch.Elapsed.TotalSeconds:0.0} s; readings {rate:0} per second (1344 expected)");
+        int lowest = System.Numerics.BitOperations.TrailingZeroCount(lowBits | 0x10000);
+        Console.WriteLine($"resolution: the lowest {lowest} bits always 0 ({16 - lowest} bits); distinct values X {distinct[0].Count}, Y {distinct[1].Count}, Z {distinct[2].Count}");
+        ok &= Math.Abs(rate - 1344) < 1344 * 0.05;
+        for (int k = 0; k < 3; k++)
+        {
+            double mean = sums[k] / n, rms = Math.Sqrt(Math.Max(0, squares[k] / n - mean * mean));
+            Console.WriteLine($"A{"XYZ"[k]}: mean {mean,7:+0.000;-0.000} g  ({mean / fs,7:+0.0000;-0.0000} MU)  noise {rms * 1000,6:0.0} mg RMS  min {min[k],7:+0.000;-0.000}  max {max[k],7:+0.000;-0.000}");
+        }
+        Console.WriteLine(ok ? "PASS" : "FAIL");
+        return ok ? 0 : 1;
+    }
+}
 
 static class Checks
 {

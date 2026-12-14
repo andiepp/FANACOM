@@ -17,7 +17,8 @@ $work = "$sim\build_max1000"
 New-Item -ItemType Directory -Force $work | Out-Null
 Push-Location $work
 try {
-    $src = @("$root\fpga\rtl\ac_serial.sv", "$root\fpga\max1000\fanacom_max1000.sv", "$sim\max1000_models.sv", "$sim\tb_max1000.sv")
+    $src = @("$root\fpga\rtl\ac_serial.sv", "$root\fpga\max1000\max1000_accel.sv", "$root\fpga\max1000\fanacom_max1000.sv",
+             "$sim\max1000_models.sv", "$sim\lis3dh_model.sv", "$sim\tb_max1000.sv")
     & "$bin\xvlog.bat" -sv -i "$root\fpga\rtl" @src -nolog
     if ($LASTEXITCODE) { throw 'xvlog failed' }
     & "$bin\xelab.bat" tb_max1000 -s tb_max1000 -O3 -nolog -debug off
