@@ -265,6 +265,50 @@ public sealed class PanelDocument
                 Scope.Channels[i] = null;
     }
 
+    /// <summary>
+    /// Gives an element another free number of its kind (an analog input A0 becomes A5, LED0 becomes LED3):
+    /// its settings, cords, their paths and its scope channel go with it. On the rack it moves to the
+    /// new number's place, as on a real machine, where the number is the place (a module for it is added
+    /// if the rack has none).
+    /// </summary>
+    public void Rename(string name, string newName)
+    {
+        var e = this[name];
+        if (newName == name)
+            return;
+        if (Find(newName) is not null)
+            throw new PatchException($"{newName} is already on the panel");
+        if (!e.Type.Fits(newName, Capacity))
+            throw new PatchException($"the machine has no {newName}");
+        e.Name = newName;
+        for (int i = 0; i < Wires.Count; i++)
+        {
+            var w = Wires[i];
+            if (w.From == name || w.To == name)
+                Wires[i] = w with { From = w.From == name ? newName : w.From, To = w.To == name ? newName : w.To };
+        }
+        for (int i = 0; i < Scope.Channels.Length; i++)
+            if (Scope.Channels[i] == name)
+                Scope.Channels[i] = newName;
+        if (Rack is not null && RackPlan.Modular(e.Kind) && Rack.ModuleOf(newName) is null)
+            RackPlan.Complete(this);
+    }
+
+    /// <summary>Every name of an element's kind on this machine (none for the references, which have no
+    /// limit): the ones another element has are taken; its own and the free ones it can take.</summary>
+    public IEnumerable<(string Name, bool Taken)> NamesFor(PanelElement element)
+    {
+        var type = element.Type;
+        int max = type.Count(Capacity);
+        if (max == int.MaxValue)
+            yield break;
+        for (int i = 0; i < max; i++)
+        {
+            string name = type.NameOf(i);
+            yield return (name, name != element.Name && Find(name) is not null);
+        }
+    }
+
     /// <summary>Plugs a cord into a jack; a jack takes one cord, so an old one there is pulled.</summary>
     public Wire Connect(string from, string to, string port, int weight = 1)
     {

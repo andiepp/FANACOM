@@ -1059,6 +1059,41 @@ public sealed class PanelView : FrameworkElement
         InvalidateVisual();
     }
 
+    /// <summary>
+    /// Another number for an element whose kind the machine has several of (A0..A8, LED0..LED7, I1..I16 ...):
+    /// every name of the kind, the ones other elements have greyed; a long list (summers, potentiometers)
+    /// shows only the free ones. None for the references.
+    /// </summary>
+    private MenuItem? NumberMenu(PanelElement el)
+    {
+        var names = document.NamesFor(el).ToList();
+        if (names.Count < 2)
+            return null;
+        var m = new MenuItem { Header = el.Kind == ElementKind.Accel ? "A_xis" : "_Number" };
+        bool all = names.Count <= 16;
+        foreach (var (name, taken) in names)
+        {
+            if (taken && !all)
+                continue;
+            string to = name;
+            m.Items.Add(Item(taken ? $"{name}  (in use)" : name, () => Renumber(el, to), name == el.Name, !taken));
+        }
+        return m;
+    }
+
+    /// <summary>Gives an element another free number, one undo step; it stays selected.</summary>
+    public void Renumber(PanelElement el, string name)
+    {
+        if (name == el.Name)
+            return;
+        string old = el.Name;
+        bool selected = Selected == old;
+        Change(() => document.Rename(old, name));
+        if (selected)
+            Select(name, null);
+        Message?.Invoke($"{old} is now {name}");
+    }
+
     public void SetChannel(string source, int channel)
     {
         if (document.Find(source) is { } s && !s.Type.HasOutput)
@@ -1086,6 +1121,8 @@ public sealed class PanelView : FrameworkElement
         menu.Items.Add(new Separator());
         if (el.Type.HasOutput)
             menu.Items.Add(ChannelMenu(el.Name));
+        if (NumberMenu(el) is { } number)
+            menu.Items.Add(number);
         switch (el.Kind)
         {
             case ElementKind.Switch or ElementKind.Button:

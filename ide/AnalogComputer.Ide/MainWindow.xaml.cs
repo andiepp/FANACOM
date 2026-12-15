@@ -507,7 +507,7 @@ public partial class MainWindow : Window
 
     private int placingSign;
 
-    private const string EditorHelp = "Click a module, then click on the panel (Shift keeps placing). Drag from an output to an input to plug a cord. Mouse wheel turns a potentiometer (Shift: fine), double click types a value. Right click for weights, time scale and scope channel; 1 to 4 puts the selected element on a channel. R turns the selected symbol (Shift+R back); drag a cord's segment to move it.";
+    private const string EditorHelp = "Click a module, then click on the panel (Shift keeps placing). Drag from an output to an input to plug a cord. Mouse wheel turns a potentiometer (Shift: fine), double click types a value. Right click for weights, time scale, scope channel and another number (A5, LD5 ...); 1 to 4 puts the selected element on a channel. R turns the selected symbol (Shift+R back); drag a cord's segment to move it.";
 
     private readonly List<(Button Button, RackModuleType Type)> libraryButtons = [];
 
@@ -1119,6 +1119,8 @@ public partial class MainWindow : Window
         MessageBox.Show(this,
             "Placing: click an element in the palette, then click on the panel. Shift keeps placing; Esc stops. " +
             "A potentiometer dropped onto a cord goes into it.\n\n" +
+            "Number: a new element gets the lowest free number of its kind; right click → Number gives it another free one " +
+            "(the analog input A5 without A0 … A4, LD5 instead of LD4), its cords and scope channel go with it.\n\n" +
             "Signal generator: mouse wheel sets the frequency (±1 %, Shift ±0.1 %), double click types it; right click for waveform and amplitude (in the rack also the frequency: steps from 1 Hz to 50 kHz, or Other… to type it).\n\n" +
             "Cords: drag from an output (the dot on the right of a symbol) to an input jack, or the other way round. " +
             "A jack takes one cord; drag a cord out of its jack to move it, or drop it anywhere to pull it. An open jack is 0.\n\n" +

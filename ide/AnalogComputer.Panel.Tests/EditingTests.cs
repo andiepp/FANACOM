@@ -24,6 +24,56 @@ public class EditingTests
     }
 
     [Fact]
+    public void AnElementTakesAnotherFreeNumberWithItsCordsAndChannel()
+    {
+        var doc = ExampleLibrary.HarmonicOscillator();
+        RackPlan.Complete(doc);
+        doc.WireAt("I2", "in1")!.Route = [new Bend(300, 200)];
+        int channel = Array.IndexOf(doc.Scope.Channels, "I2");
+        var cords = doc.Wires.Count(w => w.From == "I2" || w.To == "I2");
+        string before = Eq(doc);
+        Assert.True(cords > 0);
+
+        doc.Rename("I2", "I7");
+        Assert.Null(doc.Find("I2"));
+        Assert.Equal(cords, doc.Wires.Count(w => w.From == "I7" || w.To == "I7"));
+        Assert.DoesNotContain(doc.Wires, w => w.From == "I2" || w.To == "I2");
+        Assert.Equal([new Bend(300, 200)], doc.WireAt("I7", "in1")!.Route!);
+        if (channel >= 0)
+            Assert.Equal("I7", doc.Scope.Channels[channel]);
+        Assert.NotNull(doc.Rack!.ModuleOf("I7"));                       // its place on the rack: I7's
+        Assert.Equal(before.Replace("I2", "I7"), Eq(doc));                 // the same machine, another number
+
+        Assert.Throws<PatchException>(() => doc.Rename("I7", "I1"));     // I1 is taken
+        Assert.Throws<PatchException>(() => doc.Rename("I7", "I17"));    // the Arty has 16
+        Assert.Throws<PatchException>(() => doc.Rename("I7", "S9"));     // not an integrator
+        doc.Rename("I7", "I7");                                          // its own: nothing happens
+        Assert.NotNull(doc.Find("I7"));
+    }
+
+    [Fact]
+    public void TheNumberChoiceListsEveryNameOfTheKind()
+    {
+        var doc = new PanelDocument { Profile = BoardProfile.Max1000 };
+        var a0 = doc.Add(ElementType.Input, 0, 0);
+        doc.Add(ElementType.Input, 0, 100);
+        var names = doc.NamesFor(a0).ToList();
+        Assert.Equal(["A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7"], names.Select(n => n.Name));
+        Assert.Equal(["A1"], names.Where(n => n.Taken).Select(n => n.Name));
+        doc.Rename("A0", "A5");
+        Assert.Equal("A0", doc.Add(ElementType.Input, 0, 200).Name);    // the lowest free one: A0 is free again
+
+        var led = doc.Add(ElementType.Lamp, 0, 300);
+        Assert.Equal(8, doc.NamesFor(led).Count());                       // LED0 .. LED7
+        doc.Rename(led.Name, "LED3");
+        Assert.Equal("LED3", led.Name);
+        Assert.Empty(doc.NamesFor(doc.Add(ElementType.Reference, 0, 400)));   // references: no limit, no list
+
+        doc.Profile = BoardProfile.ArtyZ7;
+        Assert.Equal(9, doc.NamesFor(doc["A5"]).Count());                 // A0 .. A8
+    }
+
+    [Fact]
     public void RotationRoutesAndTimeScaleSurviveTheFile()
     {
         var doc = ExampleLibrary.HarmonicOscillator();

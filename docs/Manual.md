@@ -153,7 +153,14 @@ An open input jack is 0.
 ### 5.1 Placing and connecting
 
 - **Place:** click an element in the palette, then click on the panel. Hold
-  Shift to keep placing; Esc stops.
+  Shift to keep placing; Esc stops. A new element gets the lowest free number of
+  its kind (A0, then A1 …).
+- **Number:** right click on an element → **Number** gives it another free
+  number of its kind, for example the analog input A5 without placing A0 … A4
+  first, or LD5 instead of LD4. Its cords, settings and scope channel stay with
+  it; on the rack it moves to the new number's place. Numbers other elements
+  have are greyed (summers and potentiometers list only the free ones); the
+  accelerometer's axes are chosen the same way, under **Axis**.
 - **Connect:** drag from an output (the dot on the right of a symbol) to an
   input jack, or the other way round. A jack takes one cord; an output can feed
   any number.
