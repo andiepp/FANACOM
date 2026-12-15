@@ -14,6 +14,21 @@ the MAX1000 a serial engine computes a smaller machine (8 integrators, 16
 summers) every 2, 5 or 10 µs, with the same numbers to the bit, and the
 board's accelerometer brings its tilt into a patch.
 
+<p align="center">
+  <img src="docs/images/readme/hero.png" width="100%" alt="The FANACOM IDE: the Lorenz attractor on the patch panel and its butterfly on the scope; in front, the rack view of a damped mass-spring system">
+</p>
+
+<table>
+  <tr>
+    <td width="50%" align="center"><img src="docs/images/readme/tilt-rack.png" alt="The MAX1000 entry board: its accelerometer tilts a plane a ball rolls on"><br><sub>The MAX1000 entry board: its accelerometer tilts a plane a ball rolls on</sub></td>
+    <td width="50%" align="center"><img src="docs/images/readme/equations.png" alt="The equations the patch computes, beside the running scope"><br><sub>The equations the patch computes, beside the running scope</sub></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center"><img src="docs/images/readme/bouncing-ball.png" alt="A bouncing ball: a comparator reverses the speed at the floor"><br><sub>A bouncing ball: a comparator reverses the speed at the floor</sub></td>
+    <td width="50%" align="center"><img src="docs/images/readme/heat.png" alt="Heat conduction in a rod, by the method of lines"><br><sub>Heat conduction in a rod, by the method of lines</sub></td>
+  </tr>
+</table>
+
 ## Download
 
 The [releases page](https://github.com/andiepp/FANACOM/releases) has:
