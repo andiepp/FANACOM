@@ -497,13 +497,15 @@ line. Every example fits except *Switch, lag and LED*, which needs the Arty's
 switch; *MAX1000: tilt the board* in turn needs the MAX1000's accelerometer,
 and SIM switches to the MAX1000 when it is opened without a board.
 
-**Pins** (the header, 3.3 V logic):
+**Pins** (3.3 V logic; header J1 and J2 are the two long MKR rows, J3 the
+small USER I/O header, numbered as in figures 11 and 12 of the MAX1000 User Guide):
 
 | Pins | Use |
 |---|---|
-| AIN0 … AIN7 | analog inputs A0 … A7: 0 V = −1 MU, 1.65 V = 0, 3.3 V = +1 MU, each converted about 30,000 times a second |
-| D8 … D11 | scope channels A … D, sigma-delta at 25 MHz: an RC low-pass at each, as in section 9.4 |
-| D12, D13 | comparators C1, C2: high when the comparator's control c was ≥ 0 |
+| J1 pins 2 … 8 (AIN0 … AIN6) | analog inputs A0 … A6: 0 V = −1 MU, 1.65 V = 0, 3.3 V = +1 MU, each converted about 30,000 times a second |
+| J3 pin 3 (AIN7) | analog input A7, the same; J3 pin 1 (AIN) and J1 pin 1 (AREF) are not used |
+| J2 pins 3 … 6 (D8 … D11) | scope channels A … D, sigma-delta at 25 MHz: an RC low-pass at each, as in section 9.4 |
+| J2 pins 7, 8 (D12, D13) | comparators C1, C2: high when the comparator's control c was ≥ 0 |
 
 **Button and LEDs.** The button **USER**, the one beside the eight LEDs, is
 the patch's button BTN0 (a patch with BTN0 works on both boards). The button
